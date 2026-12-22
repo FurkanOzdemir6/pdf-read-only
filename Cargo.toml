@@ -61,11 +61,7 @@ categories = ["parsing", "text-processing"]
 
 [lib]
 name = "pdf_oxide"
-# cdylib: Python (maturin), WASM, C# (P/Invoke), Node.js (N-API dynamic link)
-# rlib: native Rust consumers
-# staticlib: Go CGo (#334) and Node.js (#335) — produces libpdf_oxide.a for
-# self-contained binaries with no runtime LD_LIBRARY_PATH/PATH lookups
-crate-type = ["cdylib", "rlib", "staticlib"]
+crate-type = ["rlib"]
 
 [lints]
 workspace = true

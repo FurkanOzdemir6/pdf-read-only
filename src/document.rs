@@ -21677,7 +21677,7 @@ fn validate_root_loadable<R: Read + Seek>(
 fn has_standalone_obj_keyword(s: &str) -> bool {
     for (i, _) in s.match_indices("obj") {
         // Skip "endobj" — check if preceded by "end"
-        if i >= 3 && &s[i - 3..i] == "end" {
+        if s[..i].ends_with("end") {
             continue;
         }
         // Must be at a word boundary: preceded by whitespace, digit, or start of string
@@ -21689,6 +21689,14 @@ fn has_standalone_obj_keyword(s: &str) -> bool {
         }
     }
     false
+}
+
+#[cfg(test)]
+#[test]
+fn obj_keyword_after_a_multi_byte_character() {
+    assert!(!has_standalone_obj_keyword("1 0 \u{FFFD}obj"));
+    assert!(!has_standalone_obj_keyword("endobj"));
+    assert!(has_standalone_obj_keyword("1 0 obj"));
 }
 
 /// Parse PDF header (%PDF-x.y) from a reader.
