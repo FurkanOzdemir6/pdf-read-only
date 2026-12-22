@@ -95,18 +95,6 @@ pub enum Error {
     #[error("Image error: {0}")]
     Image(String),
 
-    /// ML model error
-    #[cfg(feature = "ml")]
-    #[error("ML error: {0}")]
-    Ml(String),
-
-    /// OCR error. Available whenever the OCR module is compiled —
-    /// `ocr` (native ONNX Runtime) or `ocr-tract` (pure-Rust tract /
-    /// wasm, which `ml` implies — issue #524).
-    #[cfg(any(feature = "ocr", feature = "ocr-tract"))]
-    #[error("OCR error: {0}")]
-    Ocr(String),
-
     /// Circular reference detected in object graph
     #[error("Circular reference detected: object {0}")]
     CircularReference(crate::object::ObjectRef),
@@ -134,17 +122,6 @@ pub enum Error {
     /// `PdfDocument::open_with_password()` before extracting content.
     #[error("PDF is encrypted and requires a password. Call authenticate(password) before extracting content.")]
     EncryptedPdf,
-
-    /// OCR backend is unavailable. Additive variant for the
-    /// OCR API cluster. Typed reason lets the
-    /// binding map to the right language-native exception
-    /// (`OcrUnavailable` in Python / Java / Ruby / PHP / Go / C# /
-    /// Node / WASM per `research-typed-signals-cross-lang.md` §13).
-    #[error("OCR unavailable: {reason:?}")]
-    OcrUnavailable {
-        /// Why OCR couldn't be initialised or invoked.
-        reason: crate::extractors::status::OcrUnavailableReason,
-    },
 
     /// Runtime error during PostScript Type 4 function evaluation
     /// (stack underflow, typecheck, division by zero, overflow, undefined

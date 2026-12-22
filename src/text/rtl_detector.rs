@@ -223,40 +223,9 @@ pub fn normalize_arabic_contextual_form(code: u32) -> u32 {
     }
 }
 
-/// Check if a code is a LAM-ALEF ligature
-///
-/// LAM-ALEF is a mandatory ligature in Arabic consisting of LAM (ل) + ALEF (ا) or variants.
-/// Unicode has dedicated code points for these ligatures:
-/// - U+FEFB, U+FEFC: LAM with ALEF
-/// - U+FEF5-U+FEFA: LAM with ALEF variants (with MADDA, HAMZA ABOVE, HAMZA BELOW)
-pub fn is_lam_alef_ligature(code: u32) -> bool {
-    matches!(code, 0xFEF5..=0xFEFC) // LAM-ALEF ligatures (all forms)
-}
-
-/// Decompose a LAM-ALEF ligature into its constituent characters
-///
-/// Returns (LAM, ALEF_VARIANT) if the code is a LAM-ALEF ligature, None otherwise.
-pub fn decompose_lam_alef(code: u32) -> Option<(u32, u32)> {
-    match code {
-        0xFEFB | 0xFEFC => Some((0x0644, 0x0627)), // LAM + ALEF
-        0xFEF5 | 0xFEF6 => Some((0x0644, 0x0622)), // LAM + ALEF WITH MADDA ABOVE
-        0xFEF7 | 0xFEF8 => Some((0x0644, 0x0623)), // LAM + ALEF WITH HAMZA ABOVE
-        0xFEF9 | 0xFEFA => Some((0x0644, 0x0625)), // LAM + ALEF WITH HAMZA BELOW
-        _ => None,
-    }
-}
-
 // ============================================================================
 // NUMBER HANDLING
 // ============================================================================
-
-/// Check if a code is an Eastern Arabic-Indic digit (٠-٩)
-///
-/// Eastern Arabic digits: U+06F0-U+06F9
-/// These are commonly used in Persian, Urdu, and some Arabic contexts.
-pub fn is_eastern_arabic_digit(code: u32) -> bool {
-    matches!(code, 0x06F0..=0x06F9)
-}
 
 /// Check if a code is a number in RTL context (Western or Eastern Arabic digit)
 ///

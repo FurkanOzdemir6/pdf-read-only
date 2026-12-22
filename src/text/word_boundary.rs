@@ -90,16 +90,6 @@ pub struct BoundaryContext {
 }
 
 impl BoundaryContext {
-    /// Create a new boundary context with default text state parameters.
-    pub fn new(font_size: f32) -> Self {
-        Self {
-            font_size,
-            horizontal_scaling: 100.0,
-            word_spacing: 0.0,
-            char_spacing: 0.0,
-        }
-    }
-
     /// Get the effective font size accounting for horizontal scaling
     fn effective_font_size(&self) -> f32 {
         self.font_size * (self.horizontal_scaling / 100.0)
@@ -269,15 +259,6 @@ impl WordBoundaryDetector {
         }
     }
 
-    /// Set the TJ offset threshold for boundary detection.
-    ///
-    /// Negative values in TJ arrays that are more negative than this threshold
-    /// are considered word boundaries. Default: -100
-    pub fn with_tj_threshold(mut self, threshold: i32) -> Self {
-        self.tj_offset_threshold = threshold;
-        self
-    }
-
     /// Set the geometric gap ratio as a fraction of font size.
     ///
     /// Gaps between characters larger than (font_size * ratio) are considered
@@ -287,51 +268,12 @@ impl WordBoundaryDetector {
         self
     }
 
-    /// Enable or disable CJK-aware word boundary detection.
-    pub fn with_cjk_enabled(mut self, enabled: bool) -> Self {
-        self.cjk_enabled = enabled;
-        self
-    }
-
-    /// Enable or disable script-aware transition detection.
-    ///
-    /// When enabled, the detector will analyze script transitions (e.g., Hiragana→Katakana)
-    /// and apply language-specific rules for word boundaries.
-    pub fn with_script_detection(mut self, enabled: bool) -> Self {
-        self.detect_script_transitions = enabled;
-        self
-    }
-
-    /// Set the document language context.
-    ///
-    /// This helps apply appropriate script transition rules:
-    /// - Japanese: Allow Han↔Kana transitions
-    /// - Korean: Allow Hangul↔Hanja transitions
-    /// - Chinese: Use conservative Han character boundaries
-    pub fn with_document_language(mut self, lang: DocumentLanguage) -> Self {
-        self.document_language = Some(lang);
-        self
-    }
-
     /// Set the document script profile (Issue #1 optimization).
     ///
     /// When set, the detector will skip unnecessary script detection functions
     /// for documents with known script profiles, significantly improving performance.
     pub fn with_document_script(mut self, script: DocumentScript) -> Self {
         self.primary_script = script;
-        self
-    }
-
-    /// Enable or disable adaptive TJ threshold calculation.
-    ///
-    /// When enabled (default), TJ offset thresholds are calculated dynamically
-    /// based on font metrics (size, scaling, spacing). When disabled, uses the
-    /// static threshold set via `with_tj_threshold()`.
-    ///
-    /// Adaptive mode provides better accuracy across documents with varying
-    /// font sizes and text state parameters.
-    pub fn with_adaptive_threshold(mut self, enabled: bool) -> Self {
-        self.use_adaptive_threshold = enabled;
         self
     }
 
@@ -798,27 +740,6 @@ impl WordBoundaryDetector {
             | 0x3015 // RIGHT TORTOISE SHELL BRACKET
         )
     }
-}
-
-/// Detect word boundaries in a character stream.
-///
-/// This is a convenience function that creates a detector with default settings
-/// and performs boundary detection in one call.
-///
-/// # Arguments
-///
-/// * `characters` - Sequence of characters with positioning information
-/// * `context` - Font metrics and text state parameters
-///
-/// # Returns
-///
-/// Vector of indices where word boundaries occur
-pub fn detect_word_boundaries(
-    characters: &[CharacterInfo],
-    context: &BoundaryContext,
-) -> Vec<usize> {
-    let detector = WordBoundaryDetector::new();
-    detector.detect_word_boundaries(characters, context)
 }
 
 #[cfg(test)]

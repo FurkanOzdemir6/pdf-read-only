@@ -21,8 +21,7 @@ use nom::{
     bytes::complete::{tag, take_till, take_while},
     character::complete::{char, digit1, one_of},
     combinator::{map, opt, value},
-    multi::many0,
-    sequence::{delimited, preceded},
+        sequence::{delimited, preceded},
     IResult, Parser,
 };
 
@@ -527,16 +526,6 @@ pub(crate) fn token_lenient(input: &[u8]) -> IResult<&[u8], Token<'_>> {
         parse_bare_identifier, // Lenient fallback: bare words like OBJR → Name
     ))
     .parse(input)
-}
-
-/// Parse multiple tokens from input.
-///
-/// This is a convenience function that repeatedly calls `token()` until
-/// the input is exhausted or an error occurs.
-///
-/// Returns a vector of all successfully parsed tokens.
-pub fn tokens(input: &[u8]) -> IResult<&[u8], Vec<Token<'_>>> {
-    many0(token).parse(input)
 }
 
 #[cfg(test)]

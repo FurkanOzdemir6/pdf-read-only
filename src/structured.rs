@@ -30,7 +30,6 @@ use crate::layout::TextSpan;
 
 /// A single page decomposed into typed regions in reading order.
 #[derive(Debug, Clone, serde::Serialize)]
-#[cfg_attr(feature = "wasm", serde(rename_all = "camelCase"))]
 pub struct StructuredPage {
     /// Zero-based page index.
     pub page_index: usize,
@@ -44,7 +43,6 @@ pub struct StructuredPage {
 
 /// A contiguous run of same-role spans, optionally tagged with a column index.
 #[derive(Debug, Clone, serde::Serialize)]
-#[cfg_attr(feature = "wasm", serde(rename_all = "camelCase"))]
 pub struct StructuredRegion {
     /// The semantic role of this region.
     pub kind: RegionRole,
@@ -81,7 +79,6 @@ pub(crate) struct McidStructInfo {
 
 /// The semantic role of a [`StructuredRegion`].
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-#[cfg_attr(feature = "wasm", serde(rename_all = "camelCase"))]
 pub enum RegionRole {
     /// Ordinary body text.
     BodyBlock,
@@ -272,7 +269,6 @@ fn detect_gutter_x(body: &[&TextSpan], page_width: f32) -> Option<f32> {
 /// their layout may override the heuristic. This override applies only to the
 /// geometric (Tier-3) path; it never overrides a trustworthy structure tree.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[cfg_attr(feature = "wasm", derive(serde::Serialize, serde::Deserialize))]
 pub enum ColumnMode {
     /// Detect two-column bodies heuristically (the default).
     #[default]

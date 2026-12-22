@@ -18,9 +18,6 @@
 //! Tracking issue: <https://github.com/yfedoseev/pdf_oxide/issues/236>.
 
 mod active;
-#[cfg(feature = "fips")]
-mod aws_lc_provider;
-mod cbom;
 mod error;
 mod policy;
 mod provider;
@@ -28,25 +25,14 @@ mod rust_provider;
 mod types;
 
 pub use active::{
-    active, active_policy, inventory, is_policy_set, is_set, record_algorithm_use, set_policy,
-    set_provider, SetPolicyError, SetProviderError,
-};
-#[cfg(feature = "fips")]
-pub use aws_lc_provider::AwsLcProvider;
-pub use cbom::cbom_json;
-pub use error::{not_permitted, AlgorithmKind, Error, Result};
+    active, active_policy,    record_algorithm_use,       };
+pub use error::{  Error, };
 pub use policy::{
-    AlgorithmId, AlgorithmUse, AuditEvent, AuditSink, Decision, LogAuditSink, NoopAuditSink,
-    PolicyMode, PolicyParseError, SecurityPolicy, SecurityPolicyBuilder,
-};
+    AlgorithmId, AlgorithmUse,            };
 pub use provider::{
-    CryptoProvider, Hasher, SignatureVerifier, Signer, SigningKeyMaterial, SymmetricCipher,
-};
-pub use rust_provider::RustCryptoProvider;
+     Hasher,    };
 pub use types::{
-    AesKeySize, AsymmetricAlgorithm, EcCurve, HashAlgorithm, Padding, RsaPublicKey, RsaScheme,
-    SigningAlgorithm,
-};
+    AesKeySize,   HashAlgorithm, Padding,      };
 
 #[cfg(test)]
 mod tests {

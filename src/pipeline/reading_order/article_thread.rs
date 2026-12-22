@@ -126,9 +126,6 @@ impl ReadingOrderStrategy for ArticleThreadStrategy {
         Ok(result)
     }
 
-    fn name(&self) -> &'static str {
-        "ArticleThreadStrategy"
-    }
 }
 
 #[cfg(test)]

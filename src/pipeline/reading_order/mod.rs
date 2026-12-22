@@ -20,8 +20,7 @@ pub mod xycut;
 
 pub use article_thread::ArticleThreadStrategy;
 pub use detectors::{
-    classify_region, detect_dense_single_line, detect_dramatic_script, detect_narrow_tracked,
-    detect_sub_super_glyphs, DetectorGlyph, ReadingOrderClass,
+    classify_region,        DetectorGlyph, ReadingOrderClass,
 };
 pub use geometric::GeometricStrategy;
 pub use simple::SimpleStrategy;
@@ -60,8 +59,6 @@ pub trait ReadingOrderStrategy: Send + Sync {
         context: &ReadingOrderContext,
     ) -> Result<Vec<OrderedTextSpan>>;
 
-    /// Return the name of this strategy for debugging.
-    fn name(&self) -> &'static str;
 }
 
 /// Context information for reading order determination.
@@ -146,12 +143,6 @@ impl ReadingOrderContext {
     /// ordering instead of trusting the potentially unreliable structure tree.
     pub fn with_suspects(mut self, suspects: bool) -> Self {
         self.suspects = suspects;
-        self
-    }
-
-    /// Preserve the caller-supplied span order (see `preserve_input_order`).
-    pub fn with_preserve_input_order(mut self, preserve: bool) -> Self {
-        self.preserve_input_order = preserve;
         self
     }
 

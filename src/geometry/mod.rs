@@ -293,22 +293,6 @@ impl Rect {
     }
 }
 
-/// Compute the Euclidean distance between two points.
-///
-/// # Examples
-///
-/// ```
-/// use pdf_oxide::geometry::{Point, euclidean_distance};
-///
-/// let p1 = Point::new(0.0, 0.0);
-/// let p2 = Point::new(3.0, 4.0);
-///
-/// assert_eq!(euclidean_distance(&p1, &p2), 5.0);
-/// ```
-pub fn euclidean_distance(p1: &Point, p2: &Point) -> f32 {
-    ((p2.x - p1.x).powi(2) + (p2.y - p1.y).powi(2)).sqrt()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

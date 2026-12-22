@@ -377,27 +377,6 @@ fn extract_decode_params(params_obj: Option<&Object>) -> Option<crate::decoders:
     })
 }
 
-/// Extract CCITT-specific decode parameters from a DecodeParms object.
-///
-/// PDF Spec: ISO 32000-1:2008, Section 7.4.6 - CCITTFaxDecode Filter Parameters
-///
-/// The DecodeParms entry can be:
-/// - A dictionary (for single filter)
-/// - An array of dictionaries (for multiple filters)
-/// - Null or absent (no parameters, use defaults)
-///
-/// CCITT parameters:
-/// - /K: Group indicator (-1=Group 4, 0=Group 3 1-D, >0=Group 3 2-D)
-/// - /Columns: Image width in pixels
-/// - /Rows: Image height in pixels (optional)
-/// - /BlackIs1: Pixel interpretation (false=white is 0, true=white is 1)
-/// - /EndOfLine: Include EOL code (default false)
-/// - /EncodedByteAlign: Byte-aligned encoding (default false)
-/// - /EndOfBlock: Include RTC code (default true)
-pub fn extract_ccitt_params(params_obj: Option<&Object>) -> Option<crate::decoders::CcittParams> {
-    extract_ccitt_params_with_width(params_obj, None)
-}
-
 /// Extract CCITT decompression parameters from a PDF object with optional width override.
 ///
 /// This function extracts CCITT Group 3 or Group 4 decompression parameters from a PDF

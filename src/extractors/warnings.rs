@@ -189,11 +189,6 @@ pub fn drain_global_warnings() -> Vec<Warning> {
     out
 }
 
-/// Snapshot this thread's sink without draining (for tests / observability).
-pub fn snapshot_global_warnings() -> Vec<Warning> {
-    WARNING_SINK.with(|sink| sink.borrow().clone())
-}
-
 /// Put warnings back at the front of this thread's sink.
 ///
 /// Used to restore diagnostics belonging to a document that is mid-flight when
@@ -230,24 +225,6 @@ impl WarningSink {
     /// the caller can keep them past the document's lifetime.
     pub fn snapshot(&self) -> Vec<Warning> {
         self.warnings.lock().map(|v| v.clone()).unwrap_or_default()
-    }
-
-    /// Total warning count.
-    pub fn len(&self) -> usize {
-        self.warnings.lock().map(|v| v.len()).unwrap_or(0)
-    }
-
-    /// True if no warnings have been raised.
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
-
-    /// Clear all warnings. Used by `PdfDocument::reset_warnings()` for
-    /// callers who want to track per-operation warnings.
-    pub fn clear(&self) {
-        if let Ok(mut v) = self.warnings.lock() {
-            v.clear();
-        }
     }
 
     /// Push multiple warnings at once. Used by callers that merge a

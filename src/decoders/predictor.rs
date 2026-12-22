@@ -6,23 +6,6 @@
 
 use crate::error::{Error, Result};
 
-/// PNG predictor algorithms.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PngPredictor {
-    /// No prediction (predictor 10)
-    None = 10,
-    /// Sub: each byte is the difference from the byte to its left (predictor 11)
-    Sub = 11,
-    /// Up: each byte is the difference from the byte above (predictor 12)
-    Up = 12,
-    /// Average: each byte is the difference from the average of left and above (predictor 13)
-    Average = 13,
-    /// Paeth: uses a complex predictor function (predictor 14)
-    Paeth = 14,
-    /// Optimum: PNG allows different predictor per row (predictor 15)
-    Optimum = 15,
-}
-
 /// Decode parameters for stream decoders.
 #[derive(Debug, Clone)]
 pub struct DecodeParams {

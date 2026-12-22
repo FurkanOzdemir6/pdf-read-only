@@ -20,9 +20,6 @@ impl StreamDecoder for DctDecoder {
         Ok(input.to_vec())
     }
 
-    fn name(&self) -> &str {
-        "DCTDecode"
-    }
 }
 
 #[cfg(test)]

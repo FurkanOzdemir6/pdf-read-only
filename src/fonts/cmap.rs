@@ -1054,13 +1054,6 @@ fn parse_notdefrange_line(line: &str) -> Option<Vec<(u32, String)>> {
     None
 }
 
-/// Parse a CID to Unicode mapping (simplified version for CID fonts).
-///
-/// This is a wrapper around `parse_tounicode_cmap` for consistency.
-pub fn parse_cid_to_unicode(data: &[u8]) -> Result<CMap> {
-    parse_tounicode_cmap(data)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

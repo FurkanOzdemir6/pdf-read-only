@@ -39,9 +39,6 @@ impl StreamDecoder for AsciiHexDecoder {
         Ok(output)
     }
 
-    fn name(&self) -> &str {
-        "ASCIIHexDecode"
-    }
 }
 
 /// Convert a hexadecimal ASCII character to its numeric value.

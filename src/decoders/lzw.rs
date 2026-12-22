@@ -31,9 +31,6 @@ impl StreamDecoder for LzwDecoder {
         }
     }
 
-    fn name(&self) -> &str {
-        "LZWDecode"
-    }
 }
 
 /// Decode using weezl crate (well-tested LZW implementation).

@@ -58,18 +58,6 @@ impl ReadingOrderSource {
         }
     }
 
-    /// Get strategy name for debugging.
-    pub fn name(&self) -> &'static str {
-        match self {
-            ReadingOrderSource::StructureTree => "StructureTree",
-            ReadingOrderSource::ArticleThread => "ArticleThread",
-            ReadingOrderSource::XYCut => "XYCut",
-            ReadingOrderSource::Geometric => "Geometric",
-            ReadingOrderSource::Simple => "Simple",
-            ReadingOrderSource::UserAssigned => "UserAssigned",
-            ReadingOrderSource::Fallback => "Fallback",
-        }
-    }
 }
 
 /// Reading order metadata for a span.
@@ -90,14 +78,6 @@ impl ReadingOrderInfo {
         Self {
             confidence: source.default_confidence(),
             source,
-        }
-    }
-
-    /// Create with explicit confidence.
-    pub fn with_confidence(source: ReadingOrderSource, confidence: f32) -> Self {
-        Self {
-            source,
-            confidence: confidence.clamp(0.0, 1.0),
         }
     }
 
@@ -244,132 +224,14 @@ impl OrderedTextSpan {
         }
     }
 
-    /// Returns true when the span has been suppressed by a struct-tree
-    /// ActualText emission attached to a sibling (or by the non-first-
-    /// page coverage of a multi-page scope).
-    ///
-    /// Suppressed spans are dropped from the output vector by the
-    /// applier in `document.rs`; this predicate is the single source
-    /// of truth for "drop me".
-    pub fn is_suppressed(&self) -> bool {
-        matches!(self.actualtext_replacement.as_deref(), Some(""))
-    }
-
-    /// Set the structure-tree role propagated from the source PDF's
-    /// `/StructTreeRoot`.
-    pub fn with_struct_role(mut self, role: StructRole) -> Self {
-        self.struct_role = Some(role);
-        self
-    }
-
     /// Set the group ID for paragraph grouping.
     pub fn with_group(mut self, group_id: usize) -> Self {
         self.group_id = Some(group_id);
         self
     }
 
-    /// Set the reading order info.
-    pub fn with_order_info(mut self, order_info: ReadingOrderInfo) -> Self {
-        self.order_info = order_info;
-        self
-    }
-
-    /// Get the reading order source.
-    pub fn source(&self) -> ReadingOrderSource {
-        self.order_info.source
-    }
-
-    /// Get the reading order confidence.
-    pub fn confidence(&self) -> f32 {
-        self.order_info.confidence
-    }
 }
 
-/// A collection of ordered spans with helper methods.
-pub struct OrderedSpans {
-    spans: Vec<OrderedTextSpan>,
-}
-
-impl OrderedSpans {
-    /// Create a new collection from a vector of ordered spans.
-    pub fn new(spans: Vec<OrderedTextSpan>) -> Self {
-        Self { spans }
-    }
-
-    /// Get the number of spans.
-    pub fn len(&self) -> usize {
-        self.spans.len()
-    }
-
-    /// Check if the collection is empty.
-    pub fn is_empty(&self) -> bool {
-        self.spans.is_empty()
-    }
-
-    /// Get spans sorted by reading order.
-    pub fn in_reading_order(&self) -> Vec<&OrderedTextSpan> {
-        let mut sorted: Vec<_> = self.spans.iter().collect();
-        sorted.sort_by_key(|s| s.reading_order);
-        sorted
-    }
-
-    /// Get the underlying spans.
-    pub fn spans(&self) -> &[OrderedTextSpan] {
-        &self.spans
-    }
-
-    /// Convert to a vector of ordered spans.
-    pub fn into_vec(self) -> Vec<OrderedTextSpan> {
-        self.spans
-    }
-
-    /// Group spans into lines based on Y-coordinate proximity.
-    ///
-    /// Returns groups of spans that appear on the same line.
-    pub fn group_into_lines(&self, tolerance: f32) -> Vec<Vec<&OrderedTextSpan>> {
-        if self.spans.is_empty() {
-            return Vec::new();
-        }
-
-        let mut sorted: Vec<_> = self.spans.iter().collect();
-        sorted.sort_by(|a, b| crate::utils::safe_float_cmp(b.span.bbox.y, a.span.bbox.y));
-
-        let mut lines: Vec<Vec<&OrderedTextSpan>> = Vec::new();
-        let mut current_line: Vec<&OrderedTextSpan> = vec![sorted[0]];
-        let mut current_y = sorted[0].span.bbox.y;
-
-        for span in sorted.into_iter().skip(1) {
-            if (current_y - span.span.bbox.y).abs() <= tolerance {
-                current_line.push(span);
-            } else {
-                lines.push(std::mem::take(&mut current_line));
-                current_line = vec![span];
-                current_y = span.span.bbox.y;
-            }
-        }
-
-        if !current_line.is_empty() {
-            lines.push(current_line);
-        }
-
-        lines
-    }
-}
-
-impl From<Vec<OrderedTextSpan>> for OrderedSpans {
-    fn from(spans: Vec<OrderedTextSpan>) -> Self {
-        Self::new(spans)
-    }
-}
-
-impl IntoIterator for OrderedSpans {
-    type Item = OrderedTextSpan;
-    type IntoIter = std::vec::IntoIter<OrderedTextSpan>;
-
-    fn into_iter(self) -> Self::IntoIter {
-        self.spans.into_iter()
-    }
-}
 
 #[cfg(test)]
 mod tests {

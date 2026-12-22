@@ -222,18 +222,6 @@ impl FontSpec {
     }
 }
 
-/// Font style classification.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum FontStyle {
-    /// Normal (upright) style
-    #[default]
-    Normal,
-    /// Italic style
-    Italic,
-    /// Oblique style (slanted but not true italic)
-    Oblique,
-}
-
 /// Text styling information.
 #[derive(Debug, Clone, Default)]
 pub struct TextStyle {

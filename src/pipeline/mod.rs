@@ -32,36 +32,21 @@
 //! 4. **Unified Configuration**: All settings in TextPipelineConfig.
 
 pub mod config;
-pub mod converters;
 pub mod logging;
-pub mod metrics;
 // pub mod input_parsers;  // Keep disabled - for PDF creation feature later
 pub mod ordered_span;
 pub mod page_order;
 pub mod reading_order;
-pub mod text_processing;
 
 // Re-export main types
 pub use config::{
-    BoldMarkerBehavior, LogLevel, OutputConfig, ReadingOrderConfig, ReadingOrderStrategyType,
-    SpacingConfig, TextPipelineConfig, TjThresholdConfig, WordBoundaryMode,
-};
-pub use converters::{
-    HtmlOutputConverter, MarkdownOutputConverter, OutputConverter, PlainTextConverter,
-};
-pub use logging::{
-    extract_log_debug, extract_log_error, extract_log_info, extract_log_trace, extract_log_warn,
-};
-pub use metrics::{BatchMetrics, ExtractionMetrics};
+       ReadingOrderConfig,      TextPipelineConfig,  };
 pub use ordered_span::{
-    OrderedSpans, OrderedTextSpan, ReadingOrderInfo, ReadingOrderSource, StructRole,
-};
+     OrderedTextSpan, ReadingOrderInfo,  };
 pub use page_order::{page_reading_order, page_reading_order_no_artifacts};
 pub use reading_order::{
-    ReadingOrderContext, ReadingOrderStrategy, TategakiStrategy, XYCutStrategy,
+    ReadingOrderContext, ReadingOrderStrategy,  XYCutStrategy,
 };
-pub use text_processing::WhitespaceNormalizer;
-
 use crate::error::Result;
 use crate::layout::TextSpan;
 use reading_order::create_strategy;
@@ -139,10 +124,6 @@ impl TextPipeline {
         Ok(ordered)
     }
 
-    /// Get the current configuration.
-    pub fn config(&self) -> &TextPipelineConfig {
-        &self.config
-    }
 }
 
 impl Default for TextPipeline {

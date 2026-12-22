@@ -38,7 +38,7 @@
 //! let paths = extractor.finish();
 //! ```
 
-use crate::content::graphics_state::{GraphicsState, Matrix};
+use crate::content::graphics_state::{ Matrix};
 use crate::elements::{LineCap, LineJoin, PathContent, PathOperation};
 use crate::geometry::{Point, Rect};
 use crate::layout::Color;
@@ -383,34 +383,6 @@ impl PathExtractor {
         self.ctm = ctm;
     }
 
-    /// Update graphics state from a GraphicsState snapshot.
-    pub fn update_from_state(&mut self, state: &GraphicsState) {
-        self.ctm = state.ctm;
-        self.current_line_width = state.line_width;
-
-        // Convert line cap (0=butt, 1=round, 2=square)
-        self.current_line_cap = match state.line_cap {
-            1 => LineCap::Round,
-            2 => LineCap::Square,
-            _ => LineCap::Butt,
-        };
-
-        // Convert line join (0=miter, 1=round, 2=bevel)
-        self.current_line_join = match state.line_join {
-            1 => LineJoin::Round,
-            2 => LineJoin::Bevel,
-            _ => LineJoin::Miter,
-        };
-
-        // Convert stroke color from RGB
-        let (r, g, b) = state.stroke_color_rgb;
-        self.current_stroke_color = Some(Color::new(r, g, b));
-
-        // Convert fill color from RGB
-        let (r, g, b) = state.fill_color_rgb;
-        self.current_fill_color = Some(Color::new(r, g, b));
-    }
-
     /// Update extractor state from a lightweight path graphics state.
     pub(crate) fn update_from_path_state(&mut self, state: &PathGraphicsState) {
         self.ctm = state.ctm;
@@ -560,12 +532,6 @@ impl PathExtractor {
         self.finalize_path(true, false, FillRule::NonZero);
     }
 
-    /// Close and stroke the path (s operator).
-    pub fn close_and_stroke(&mut self) {
-        self.close_path();
-        self.stroke();
-    }
-
     /// Fill the path (f or F operator).
     pub fn fill(&mut self, rule: FillRule) {
         self.finalize_path(false, true, rule);
@@ -703,11 +669,6 @@ impl PathExtractor {
     /// Finish extraction and return all extracted paths.
     pub fn finish(self) -> Vec<PathContent> {
         self.paths
-    }
-
-    /// Get the number of paths extracted so far.
-    pub fn path_count(&self) -> usize {
-        self.paths.len()
     }
 
     /// Check if there's a path currently being constructed.

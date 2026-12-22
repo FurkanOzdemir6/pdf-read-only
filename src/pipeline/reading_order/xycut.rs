@@ -2495,9 +2495,6 @@ impl ReadingOrderStrategy for XYCutStrategy {
         Ok(ordered)
     }
 
-    fn name(&self) -> &'static str {
-        "XYCutStrategy"
-    }
 }
 
 #[cfg(test)]

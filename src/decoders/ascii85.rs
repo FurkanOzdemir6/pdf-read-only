@@ -84,9 +84,6 @@ impl StreamDecoder for Ascii85Decoder {
         Ok(output)
     }
 
-    fn name(&self) -> &str {
-        "ASCII85Decode"
-    }
 }
 
 #[cfg(test)]

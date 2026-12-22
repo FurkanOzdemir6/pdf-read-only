@@ -58,20 +58,6 @@ impl Matrix {
         }
     }
 
-    /// Whether this matrix is the identity (applies no transform).
-    ///
-    /// Callers that cache CTM-transformed coordinates use this to decide
-    /// whether the cache is safe to reuse across invocations — non-identity
-    /// matrices mean coordinates differ per call.
-    pub fn is_identity(&self) -> bool {
-        self.a == 1.0
-            && self.b == 0.0
-            && self.c == 0.0
-            && self.d == 1.0
-            && self.e == 0.0
-            && self.f == 0.0
-    }
-
     /// Effective scale this matrix applies to a stroked line width.
     ///
     /// Per ISO 32000-1:2008 §8.4.3.2 the line width is expressed in user
@@ -113,28 +99,6 @@ impl Matrix {
             d: 1.0,
             e: tx,
             f: ty,
-        }
-    }
-
-    /// Create a scaling matrix.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use pdf_oxide::content::Matrix;
-    ///
-    /// let m = Matrix::scaling(2.0, 3.0);
-    /// assert_eq!(m.a, 2.0);
-    /// assert_eq!(m.d, 3.0);
-    /// ```
-    pub fn scaling(sx: f32, sy: f32) -> Self {
-        Self {
-            a: sx,
-            b: 0.0,
-            c: 0.0,
-            d: sy,
-            e: 0.0,
-            f: 0.0,
         }
     }
 
@@ -185,20 +149,6 @@ impl Matrix {
         }
     }
 
-    /// Get the determinant of this matrix.
-    ///
-    /// The determinant indicates if the matrix is invertible (non-zero)
-    /// and the scaling factor it applies to areas.
-    pub fn determinant(&self) -> f32 {
-        self.a * self.d - self.b * self.c
-    }
-
-    /// Check if this matrix is invertible.
-    ///
-    /// A matrix is invertible if its determinant is non-zero.
-    pub fn is_invertible(&self) -> bool {
-        self.determinant().abs() > f32::EPSILON
-    }
 }
 
 impl Default for Matrix {
@@ -459,26 +409,6 @@ impl GraphicsState {
         (de, df)
     }
 
-    /// Check if the current line style is dashed (not solid).
-    ///
-    /// Returns true if the dash pattern is non-empty.
-    pub fn is_dashed(&self) -> bool {
-        !self.dash_pattern.0.is_empty()
-    }
-
-    /// Check if the current line style is a dotted line pattern.
-    ///
-    /// A dotted line typically has short equal on/off segments.
-    pub fn is_dotted(&self) -> bool {
-        if self.dash_pattern.0.len() >= 2 {
-            let on = self.dash_pattern.0[0];
-            let off = self.dash_pattern.0[1];
-            // Consider it dotted if on/off are similar and small (< 5 units)
-            on < 5.0 && off < 5.0 && (on - off).abs() < 2.0
-        } else {
-            false
-        }
-    }
 }
 
 impl Default for GraphicsState {
@@ -588,12 +518,6 @@ impl GraphicsStateStack {
         }
     }
 
-    /// Get the current stack depth.
-    ///
-    /// The depth is always at least 1 (the initial state).
-    pub fn depth(&self) -> usize {
-        self.stack.len()
-    }
 }
 
 impl Default for GraphicsStateStack {

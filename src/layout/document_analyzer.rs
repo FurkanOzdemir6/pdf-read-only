@@ -413,21 +413,6 @@ impl AdaptiveLayoutParams {
         }
     }
 
-    /// Create default parameters for when document analysis is unavailable.
-    ///
-    /// These are reasonable defaults for typical Letter-sized PDFs
-    /// with 10-12pt text.
-    pub fn default_for_letter_pdf() -> Self {
-        Self {
-            xy_cut_min_gap_ratio: 0.05,
-            word_gap_threshold: 3.0,    // ~0.5 character width for 12pt text
-            line_gap_threshold: 15.0,   // ~1.3× line spacing for 12pt text
-            column_gap_threshold: 24.0, // ~2× font size for 12pt text
-            xy_cut_max_depth: 10,
-            xy_cut_min_region_size: 50.0,
-            gaussian_sigma: 2.0, // Meunier (ICDAR 2005) baseline
-        }
-    }
 }
 
 #[cfg(test)]

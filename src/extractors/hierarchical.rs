@@ -8,11 +8,9 @@
 //! PDF Spec: ISO 32000-1:2008, Section 14.7-14.8 (Logical Structure and Tagged PDF)
 
 use crate::document::PdfDocument;
-use crate::elements::{ContentElement, StructureElement};
+use crate::elements::{ StructureElement};
 use crate::error::Result;
 use crate::geometry::Rect;
-use std::collections::HashMap;
-
 /// Hierarchical content extractor for PDFs.
 ///
 /// Handles both tagged PDFs (with structure trees) and untagged PDFs
@@ -142,26 +140,6 @@ impl HierarchicalExtractor {
         }))
     }
 
-    /// Extract MCID (Marked Content ID) to content mapping for a page.
-    ///
-    /// This creates a map from MCID values to the content elements
-    /// that fall within those marked content regions.
-    ///
-    /// # PDF Spec
-    ///
-    /// - ISO 32000-1:2008, Section 14.7.4 - Marked Content Identification
-    /// - MCID defined in property dictionary of BDC operator
-    pub fn extract_content_with_mcids(
-        _document: &PdfDocument,
-        _page_index: usize,
-    ) -> Result<HashMap<u32, Vec<ContentElement>>> {
-        // This will track content by MCID when available
-        let _mcid_map: HashMap<u32, Vec<ContentElement>> = HashMap::new();
-
-        // Extraction happens during content stream parsing
-        // with MCID tracking (Phase 1.1 enhancement)
-        Ok(HashMap::new())
-    }
 }
 
 #[cfg(test)]

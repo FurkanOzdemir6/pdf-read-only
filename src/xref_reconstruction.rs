@@ -727,49 +727,6 @@ fn is_catalog(obj: &Object) -> bool {
     false
 }
 
-/// Search for an object near a given offset.
-///
-/// When the reconstructed xref has slightly incorrect offsets, this function
-/// searches within a ±1KB window to find the actual object.
-pub fn search_nearby_for_object<R: Read + Seek>(
-    reader: &mut R,
-    obj_id: u32,
-    approx_offset: u64,
-) -> Result<Object> {
-    log::debug!("Searching for object {} near offset {}", obj_id, approx_offset);
-
-    // Search ±1KB from the expected offset
-    let search_range = 1024u64;
-    let start = approx_offset.saturating_sub(search_range);
-    let end = approx_offset + search_range;
-
-    reader.seek(SeekFrom::Start(start))?;
-    let mut buffer = vec![0u8; (end - start) as usize];
-    let bytes_read = reader.read(&mut buffer)?;
-    let buffer = &buffer[..bytes_read];
-
-    // Look for "N G obj" marker
-    let pattern = format!(r"{} \d+ obj", obj_id);
-    let re = match regex::bytes::Regex::new(&pattern) {
-        Ok(r) => r,
-        Err(_) => return Err(Error::ObjectNotFound(obj_id, 0)),
-    };
-
-    if let Some(mat) = re.find(buffer) {
-        let obj_offset = start + mat.start() as u64;
-        log::debug!(
-            "Found object {} at offset {} (expected {})",
-            obj_id,
-            obj_offset,
-            approx_offset
-        );
-
-        return load_object_at_offset(reader, obj_offset);
-    }
-
-    Err(Error::ObjectNotFound(obj_id, 0))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

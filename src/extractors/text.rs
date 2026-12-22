@@ -57,25 +57,6 @@ use std::sync::Arc;
 /// boolean with no other state dependencies.
 static PRESERVE_UNMAPPED_GLYPHS: AtomicBool = AtomicBool::new(false);
 
-/// Set the global U+FFFD preservation flag. When `true`, the high-level
-/// text accessors (`extract_text` / `extract_words` / `extract_spans`)
-/// emit U+FFFD chars for glyphs that map to the REPLACEMENT
-/// CHARACTER, matching the behaviour of `extract_chars` which has
-/// always preserved them. Returns the previous flag value.
-///
-/// Resolves the filter divergence where the high-level accessors
-/// silently drop FFFD while `extract_chars` keeps them, producing
-/// empty `extract_text` output on pages whose visible glyphs all
-/// map to FFFD (e.g. the MSAM10 math-symbol font).
-///
-/// The default is `false` to preserve historical fixture output
-/// byte-identical for the no-FFFD-glyph case; downstream callers
-/// that want to surface unmapped glyphs to the user opt in by
-/// setting `true`.
-pub fn set_preserve_unmapped_glyphs(preserve: bool) -> bool {
-    PRESERVE_UNMAPPED_GLYPHS.swap(preserve, Ordering::SeqCst)
-}
-
 /// True if the high-level accessors should preserve `U+FFFD` glyphs.
 #[inline]
 pub(crate) fn preserve_unmapped_glyphs() -> bool {
@@ -2183,7 +2164,6 @@ pub enum PaginationSubtype {
 ///
 /// Tracks nested marked content tags to implement artifact filtering.
 /// When content is marked as `/Artifact`, it should be excluded from text extraction.
-#[allow(dead_code)]
 #[derive(Debug, Clone, Default)]
 struct MarkedContentContext {
     tag: String,
@@ -3230,61 +3210,6 @@ impl<'doc> TextExtractor<'doc> {
                 ctx.actual_text_emitted = true;
                 return;
             }
-        }
-    }
-
-    /// Calculate the average glyph width for a font.
-    ///
-    /// Computes the mean width of printable ASCII characters (codes 32-126)
-    /// in the given font, expressed in thousandths of em.
-    ///
-    /// # Fallback
-    ///
-    /// If the font doesn't have a widths array, uses the font's default width.
-    ///
-    /// # Performance
-    ///
-    /// This is relatively efficient, typically iterating over 95 ASCII characters.
-    /// In practice, most fonts have widths arrays, so this completes quickly.
-    #[allow(dead_code)]
-    fn calculate_average_glyph_width(&self, font: &FontInfo) -> f32 {
-        const PRINTABLE_ASCII_START: u32 = 32; // Space
-        const PRINTABLE_ASCII_END: u32 = 126; // Tilde
-
-        // If no widths array, use default width
-        let Some(ref widths) = font.widths else {
-            return font.default_width;
-        };
-
-        // We need FirstChar and LastChar to map character codes to width indices
-        let Some(first_char) = font.first_char else {
-            return font.default_width;
-        };
-        let Some(last_char) = font.last_char else {
-            return font.default_width;
-        };
-
-        // Collect widths for all printable ASCII characters
-        let mut total_width = 0.0;
-        let mut count = 0;
-
-        for char_code in PRINTABLE_ASCII_START..=PRINTABLE_ASCII_END {
-            if char_code >= first_char && char_code <= last_char {
-                // This character is in the widths array
-                let index = (char_code - first_char) as usize;
-                if index < widths.len() {
-                    total_width += widths[index];
-                    count += 1;
-                }
-            }
-        }
-
-        // Return average if we found any widths
-        if count > 0 {
-            total_width / count as f32
-        } else {
-            // Fallback if no widths in range
-            font.default_width
         }
     }
 
@@ -5152,135 +5077,6 @@ impl<'doc> TextExtractor<'doc> {
                 other => other,
             }
         });
-    }
-
-    /// ISSUE 1 FIX: Split fused words created by PDF authoring defects
-    ///
-    /// Some PDFs encode multiple words as a single TJ string without spacing:
-    /// - "theGeneral" instead of "the" + "General"
-    /// - "lengthThis" instead of "length" + "This"
-    /// - "helporganisationscraft" (partial fusion)
-    ///
-    /// This post-processor detects word fusions and splits them into separate spans.
-    ///
-    /// Uses two strategies:
-    /// 1. **CamelCase detection** (first priority): Detects lowercase->uppercase transitions
-    ///    - Example: "theGeneral" -> ["the", "General"]
-    /// 2. **Dictionary-based segmentation** (fallback): Uses Viterbi algorithm with word dictionary
-    ///    - Example: "helporganisationscraft" -> ["help", "organisations", "craft"]
-    ///
-    /// Per ISO 32000-1:2008 Section 9.4.4: "Text strings are as long as possible" - spaces
-    /// are positioning artifacts, so word fusions must be detected and reconstructed.
-    #[allow(dead_code)]
-    fn split_fused_words(&mut self) {
-        let mut split_spans = Vec::new();
-
-        for span in &self.spans {
-            // DEBUG: Log field values before cloning
-            log::debug!(
-                "split_fused_words() processing span '{}' (offset_semantic={}, split_boundary_before={})",
-                if span.text.len() <= 30 {
-                    &span.text
-                } else {
-                    "[whitespace or long text]"
-                },
-                span.offset_semantic,
-                span.split_boundary_before
-            );
-
-            // Try CamelCase split (handles mixed-case fusions)
-            let parts = self.split_on_camelcase(&span.text);
-
-            if parts.len() == 1 {
-                // No split needed
-                let cloned = span.clone();
-                log::debug!(
-                    "  → No split: cloned offset_semantic={} (text: '{}')",
-                    cloned.offset_semantic,
-                    if cloned.text.len() <= 30 {
-                        &cloned.text
-                    } else {
-                        "[whitespace or long text]"
-                    }
-                );
-                split_spans.push(cloned);
-            } else {
-                // Split into multiple spans with proportional bounding boxes
-                let total_chars = span.text.len() as f32;
-                let mut char_pos = 0;
-
-                for (i, part) in parts.iter().enumerate() {
-                    let part_len = part.len() as f32;
-                    let part_ratio = part_len / total_chars;
-
-                    // Calculate proportional bounding box
-                    let new_width = span.bbox.width * part_ratio;
-                    let new_x = span.bbox.x + (span.bbox.width * (char_pos as f32 / total_chars));
-
-                    let mut new_span = span.clone();
-                    new_span.text = part.clone();
-                    new_span.bbox.x = new_x;
-                    new_span.bbox.width = new_width;
-
-                    // Set split_boundary_before flag for all parts except the first
-                    // This prevents them from being re-merged during span merging
-                    if i > 0 {
-                        new_span.split_boundary_before = true;
-                    }
-
-                    log::debug!(
-                        "  → Split part {}: '{}' offset_semantic={} split_boundary_before={}",
-                        i,
-                        part,
-                        new_span.offset_semantic,
-                        new_span.split_boundary_before
-                    );
-                    split_spans.push(new_span);
-                    char_pos += part.len();
-                }
-            }
-        }
-
-        self.spans = split_spans;
-    }
-
-    /// Detect CamelCase boundaries and split text into parts
-    ///
-    /// Splits on lowercase->uppercase transitions:
-    /// - "theGeneral" -> ["the", "General"]
-    /// - "lengthThis" -> ["length", "This"]
-    /// - "helporganisationscraft" -> ["help", "organisations", "craft"]
-    #[allow(dead_code)]
-    fn split_on_camelcase(&self, text: &str) -> Vec<String> {
-        let mut parts = Vec::new();
-        let mut current_part = String::new();
-        let mut prev_is_lower = false;
-
-        for ch in text.chars() {
-            if prev_is_lower && ch.is_uppercase() {
-                // CamelCase boundary detected
-                if !current_part.is_empty() {
-                    parts.push(current_part.clone());
-                    current_part.clear();
-                }
-                current_part.push(ch);
-                prev_is_lower = false;
-            } else {
-                current_part.push(ch);
-                prev_is_lower = ch.is_lowercase();
-            }
-        }
-
-        if !current_part.is_empty() {
-            parts.push(current_part);
-        }
-
-        // Only return split if we found at least 2 parts with actual boundaries
-        if parts.len() > 1 {
-            parts
-        } else {
-            vec![text.to_string()]
-        }
     }
 
     /// Execute a single operator.

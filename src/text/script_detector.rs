@@ -237,63 +237,6 @@ fn handle_chinese_transition(_prev: CJKScript, _curr: CJKScript) -> Option<bool>
     None
 }
 
-/// Infer document language from script distribution.
-///
-/// Analyzes the frequency of different scripts to determine the document's
-/// primary language. This helps apply appropriate word boundary rules.
-///
-/// # Algorithm
-///
-/// 1. If Hiragana or Katakana present: Japanese
-/// 2. If Hangul present: Korean
-/// 3. If only Han: Chinese (default)
-///
-/// # Arguments
-///
-/// * `scripts` - List of (script, count) pairs from text analysis
-///
-/// # Returns
-///
-/// - `Some(DocumentLanguage)` if language can be inferred
-/// - `None` if insufficient data or no CJK content
-pub fn infer_document_language(scripts: &[(CJKScript, usize)]) -> Option<DocumentLanguage> {
-    if scripts.is_empty() {
-        return None;
-    }
-
-    let mut has_hiragana = false;
-    let mut has_katakana = false;
-    let mut has_hangul = false;
-    let mut has_han = false;
-
-    for (script, _count) in scripts {
-        match script {
-            CJKScript::Hiragana => has_hiragana = true,
-            CJKScript::Katakana | CJKScript::HalfwidthKatakana => has_katakana = true,
-            CJKScript::Hangul => has_hangul = true,
-            CJKScript::Han | CJKScript::HanExtensionA | CJKScript::HanExtensionBF => has_han = true,
-            _ => {},
-        }
-    }
-
-    // Japanese: presence of phonetic scripts
-    if has_hiragana || has_katakana {
-        return Some(DocumentLanguage::Japanese);
-    }
-
-    // Korean: presence of Hangul
-    if has_hangul {
-        return Some(DocumentLanguage::Korean);
-    }
-
-    // Chinese: only Han characters
-    if has_han {
-        return Some(DocumentLanguage::Chinese);
-    }
-
-    None
-}
-
 /// Check if a character is a small Hiragana that attaches to the previous character.
 ///
 /// Small Kana (sokuon, yōon) never create word boundaries.

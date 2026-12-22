@@ -85,15 +85,6 @@ pub fn detect_complex_script(code: u32) -> Option<ComplexScript> {
     }
 }
 
-/// Check if a character code is any complex script
-///
-/// This is a convenience function that returns true if the character
-/// belongs to any complex script.
-#[inline]
-pub fn is_complex_script(code: u32) -> bool {
-    detect_complex_script(code).is_some()
-}
-
 // ============================================================================
 // DEVANAGARI SUPPORT
 // ============================================================================
@@ -119,13 +110,6 @@ pub fn is_devanagari_diacritic(code: u32) -> bool {
 /// No word boundary should occur after virama.
 pub fn is_devanagari_virama(code: u32) -> bool {
     code == 0x094D
-}
-
-/// Check if a code is a Devanagari consonant
-///
-/// Consonants: U+0915-U+0939 (KA through HA)
-pub fn is_devanagari_consonant(code: u32) -> bool {
-    matches!(code, 0x0915..=0x0939)
 }
 
 /// Check if a code is a Devanagari matra (dependent vowel sign)

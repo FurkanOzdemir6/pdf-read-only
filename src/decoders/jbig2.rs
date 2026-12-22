@@ -45,9 +45,6 @@ impl StreamDecoder for Jbig2Decoder {
         Ok(input.to_vec())
     }
 
-    fn name(&self) -> &str {
-        "JBIG2Decode"
-    }
 }
 
 #[cfg(test)]

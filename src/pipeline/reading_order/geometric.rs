@@ -26,13 +26,6 @@ impl GeometricStrategy {
         }
     }
 
-    /// Create a geometric strategy with custom column gap threshold.
-    pub fn with_column_gap(threshold: f32) -> Self {
-        Self {
-            column_gap_threshold: threshold,
-        }
-    }
-
     /// Detect columns based on horizontal gaps.
     ///
     /// Returns column boundaries as X coordinates.
@@ -349,9 +342,6 @@ impl ReadingOrderStrategy for GeometricStrategy {
         Ok(ordered)
     }
 
-    fn name(&self) -> &'static str {
-        "GeometricStrategy"
-    }
 }
 
 #[cfg(test)]

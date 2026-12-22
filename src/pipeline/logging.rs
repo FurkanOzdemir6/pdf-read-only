@@ -12,12 +12,8 @@
 #[macro_export]
 macro_rules! extract_log_info {
     ($fmt:literal $(, $($arg:tt)*)?) => {
-        #[cfg(feature = "logging")]
-        ::log::info!($fmt $(, $($arg)*)?);
     };
     ($msg:expr) => {
-        #[cfg(feature = "logging")]
-        ::log::info!("{}", $msg);
     };
 }
 
@@ -25,12 +21,8 @@ macro_rules! extract_log_info {
 #[macro_export]
 macro_rules! extract_log_warn {
     ($fmt:literal $(, $($arg:tt)*)?) => {
-        #[cfg(feature = "logging")]
-        ::log::warn!($fmt $(, $($arg)*)?);
     };
     ($msg:expr) => {
-        #[cfg(feature = "logging")]
-        ::log::warn!("{}", $msg);
     };
 }
 
@@ -38,12 +30,8 @@ macro_rules! extract_log_warn {
 #[macro_export]
 macro_rules! extract_log_debug {
     ($fmt:literal $(, $($arg:tt)*)?) => {
-        #[cfg(feature = "logging")]
-        ::log::debug!($fmt $(, $($arg)*)?);
     };
     ($msg:expr) => {
-        #[cfg(feature = "logging")]
-        ::log::debug!("{}", $msg);
     };
 }
 
@@ -51,12 +39,8 @@ macro_rules! extract_log_debug {
 #[macro_export]
 macro_rules! extract_log_trace {
     ($fmt:literal $(, $($arg:tt)*)?) => {
-        #[cfg(feature = "logging")]
-        ::log::trace!($fmt $(, $($arg)*)?);
     };
     ($msg:expr) => {
-        #[cfg(feature = "logging")]
-        ::log::trace!("{}", $msg);
     };
 }
 
@@ -64,18 +48,8 @@ macro_rules! extract_log_trace {
 #[macro_export]
 macro_rules! extract_log_error {
     ($fmt:literal $(, $($arg:tt)*)?) => {
-        #[cfg(feature = "logging")]
-        ::log::error!($fmt $(, $($arg)*)?);
     };
     ($msg:expr) => {
-        #[cfg(feature = "logging")]
-        ::log::error!("{}", $msg);
     };
 }
 
-// Re-export the macros for convenience
-pub use extract_log_debug;
-pub use extract_log_error;
-pub use extract_log_info;
-pub use extract_log_trace;
-pub use extract_log_warn;

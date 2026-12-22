@@ -370,15 +370,6 @@ impl BorderEffectStyle {
     }
 }
 
-/// Border effect dictionary per PDF spec Table 167.
-#[derive(Debug, Clone, Default)]
-pub struct BorderEffect {
-    /// Effect style.
-    pub style: BorderEffectStyle,
-    /// Effect intensity (for cloudy effect, 0-2 recommended).
-    pub intensity: f32,
-}
-
 /// Line ending style per PDF spec Table 176.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LineEndingStyle {
@@ -900,50 +891,6 @@ pub type QuadPoint = [f64; 8];
 
 /// Helper functions for quad points.
 pub mod quad_points {
-    use super::QuadPoint;
-    use crate::geometry::Rect;
-
-    /// Create a quad point from a rectangle.
-    pub fn from_rect(rect: &Rect) -> QuadPoint {
-        let x1 = rect.x as f64;
-        let y1 = rect.y as f64;
-        let x2 = (rect.x + rect.width) as f64;
-        let y2 = rect.y as f64;
-        let x3 = (rect.x + rect.width) as f64;
-        let y3 = (rect.y + rect.height) as f64;
-        let x4 = rect.x as f64;
-        let y4 = (rect.y + rect.height) as f64;
-
-        [x1, y1, x2, y2, x3, y3, x4, y4]
-    }
-
-    /// Get the bounding rectangle of a quad point.
-    pub fn bounding_rect(quad: &QuadPoint) -> Rect {
-        let min_x = quad[0].min(quad[2]).min(quad[4]).min(quad[6]) as f32;
-        let max_x = quad[0].max(quad[2]).max(quad[4]).max(quad[6]) as f32;
-        let min_y = quad[1].min(quad[3]).min(quad[5]).min(quad[7]) as f32;
-        let max_y = quad[1].max(quad[3]).max(quad[5]).max(quad[7]) as f32;
-
-        Rect::new(min_x, min_y, max_x - min_x, max_y - min_y)
-    }
-
-    /// Parse quad points from a flat array of numbers.
-    pub fn parse(arr: &[f64]) -> Vec<QuadPoint> {
-        arr.as_chunks::<8>()
-            .0
-            .iter()
-            .map(|chunk| {
-                [
-                    chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
-                ]
-            })
-            .collect()
-    }
-
-    /// Flatten quad points to a single array.
-    pub fn flatten(quads: &[QuadPoint]) -> Vec<f64> {
-        quads.iter().flat_map(|q| q.iter().copied()).collect()
-    }
 }
 
 #[cfg(test)]

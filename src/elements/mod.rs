@@ -35,13 +35,11 @@ mod path;
 mod table;
 mod text;
 
-pub use image::{ColorSpace, ImageContent, ImageFormat};
+pub use image::{ ImageContent, };
 pub use path::{LineCap, LineJoin, PathContent, PathOperation};
 pub use table::{
-    TableCellAlign, TableCellContent, TableCellVAlign, TableContent, TableContentStyle,
-    TableDetectionInfo, TableRowContent, TableSource,
-};
-pub use text::{FontSpec, FontStyle, TextContent, TextStyle};
+       TableContent,       };
+pub use text::{  TextContent, };
 
 // Note: StructureElement is defined inline in this module, not in a submodule
 

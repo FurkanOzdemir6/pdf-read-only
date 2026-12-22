@@ -5,7 +5,6 @@
 use super::types::{
     ActualTextIndex, McidScope, StructChild, StructElem, StructTreeRoot, StructType,
 };
-use crate::error::Error;
 use std::sync::Arc;
 
 /// Role this content plays inside a List (PDF spec §14.8.4.3).
@@ -230,38 +229,6 @@ impl InheritedContext {
     }
 }
 
-/// Traverse the structure tree and extract ordered content for a specific page.
-///
-/// This performs a pre-order traversal of the structure tree, extracting
-/// marked content references in document order.
-///
-/// # Arguments
-/// * `struct_tree` - The structure tree root
-/// * `page_num` - The page number to extract content for
-///
-/// # Returns
-/// * Vector of ordered content items for the specified page
-pub fn traverse_structure_tree(
-    struct_tree: &StructTreeRoot,
-    page_num: u32,
-) -> Result<Vec<OrderedContent>, Error> {
-    let mut result = Vec::new();
-    let mut block_counter = 0u32;
-
-    // Traverse each root element
-    for root_elem in &struct_tree.root_elements {
-        traverse_element(
-            root_elem,
-            page_num,
-            InheritedContext::default(),
-            &mut block_counter,
-            &mut result,
-        )?;
-    }
-
-    Ok(result)
-}
-
 /// Traverse the structure tree once and build content for ALL pages.
 ///
 /// This is much more efficient than calling `traverse_structure_tree` once per page,
@@ -400,97 +367,6 @@ fn collect_pages_recursive(elem: &StructElem, pages: &mut Vec<u32>) {
             _ => {},
         }
     }
-}
-
-/// Recursively traverse a structure element.
-///
-/// Performs pre-order traversal:
-/// 1. Process current element's marked content (if on target page)
-/// 2. Recursively process children in order
-/// 3. Handle WB (word break) elements by emitting markers
-fn traverse_element(
-    elem: &StructElem,
-    target_page: u32,
-    ctx: InheritedContext,
-    block_counter: &mut u32,
-    result: &mut Vec<OrderedContent>,
-) -> Result<(), Error> {
-    let struct_type_str = format!("{:?}", elem.struct_type);
-    let parsed_type = elem.struct_type.clone();
-    let descended = ctx.descend(&parsed_type, block_counter);
-    let is_heading_inherited = descended.heading_level.is_some();
-    let is_block = elem.struct_type.is_block();
-    let is_word_break = elem.struct_type.is_word_break();
-
-    // /ActualText is resolved separately via `build_actualtext_index`;
-    // see `traverse_element_all_pages` for the rationale.
-
-    // If this is a WB (word break) element, emit a word break marker
-    if is_word_break {
-        result.push(OrderedContent {
-            page: target_page,
-            mcid: None,
-            struct_type: struct_type_str.clone(),
-            parsed_type: parsed_type.clone(),
-            is_heading: false,
-            heading_level: None,
-            list_role: descended.list_role,
-            is_block: false,
-            is_word_break: true,
-            block_id: descended.block_id,
-            section_id: descended.section_id,
-            in_table: descended.in_table,
-            preformatted: descended.preformatted,
-            actual_text: None,
-            mcid_scope: None,
-        });
-        // WB elements typically have no children, but process any just in case
-    }
-
-    // Process children in order
-    for child in &elem.children {
-        match child {
-            StructChild::MarkedContentRef {
-                mcid,
-                page,
-                scope: mcid_scope,
-            } => {
-                // If this marked content is on the target page, add it
-                if *page == target_page {
-                    result.push(OrderedContent {
-                        page: *page,
-                        mcid: Some(*mcid),
-                        struct_type: struct_type_str.clone(),
-                        parsed_type: parsed_type.clone(),
-                        is_heading: is_heading_inherited,
-                        heading_level: descended.heading_level,
-                        list_role: descended.list_role,
-                        is_block,
-                        is_word_break: false,
-                        block_id: descended.block_id,
-                        section_id: descended.section_id,
-                        in_table: descended.in_table,
-                        preformatted: descended.preformatted,
-                        actual_text: None,
-                        mcid_scope: Some(mcid_scope.clone()),
-                    });
-                }
-            },
-
-            StructChild::StructElem(child_elem) => {
-                // Recursively traverse child element
-                traverse_element(child_elem, target_page, descended, block_counter, result)?;
-            },
-
-            StructChild::ObjectRef(_obj_num, _gen) => {
-                // ObjectRef should be resolved at parse time (structure/parser.rs).
-                // If we encounter one here, it means the reference couldn't be resolved.
-                log::debug!("Skipping unresolved ObjectRef({}, {})", _obj_num, _gen);
-            },
-        }
-    }
-
-    Ok(())
 }
 
 /// Check if a structure element has any content on the target page.
@@ -699,31 +575,6 @@ fn has_any_mcr(elem: &StructElem) -> bool {
         }
     }
     false
-}
-
-/// Extract all marked content IDs in reading order for a page.
-///
-/// This is a simpler interface that just returns the MCIDs in order,
-/// which can be used to reorder extracted text blocks.
-///
-/// Note: Word break (WB) markers are filtered out since they don't have MCIDs.
-/// Use `traverse_structure_tree` directly if you need word break information.
-///
-/// # Arguments
-/// * `struct_tree` - The structure tree root
-/// * `page_num` - The page number
-///
-/// # Returns
-/// * Vector of MCIDs in reading order
-pub fn extract_reading_order(
-    struct_tree: &StructTreeRoot,
-    page_num: u32,
-) -> Result<Vec<u32>, Error> {
-    let ordered_content = traverse_structure_tree(struct_tree, page_num)?;
-    Ok(ordered_content
-        .into_iter()
-        .filter_map(|c| c.mcid) // Filter out word break markers (mcid=None)
-        .collect())
 }
 
 #[cfg(test)]

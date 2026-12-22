@@ -140,12 +140,6 @@
 // `fips` and `legacy-crypto` are mutually exclusive: FIPS 140-3 forbids MD5
 // and RC4, which `legacy-crypto` pulls in. Build FIPS without legacy crypto:
 //   cargo build --no-default-features --features fips,icc
-#[cfg(all(feature = "fips", feature = "legacy-crypto"))]
-compile_error!(
-    "Features `fips` and `legacy-crypto` are mutually exclusive. \
-     FIPS 140-3 forbids MD5 (pulled in by `legacy-crypto`). \
-     Build with: --no-default-features --features fips,icc"
-);
 
 // A weak stub redirecting to plain memcmp satisfies the reference on older glibc;
 // glibc 2.35's own definition wins when available. global_asm! works with both
@@ -159,156 +153,92 @@ core::arch::global_asm!(
 );
 
 // Error handling
-pub mod error;
+mod error;
 
 // General-purpose caching utilities
 pub(crate) mod cache;
 
 // Core PDF parsing
-pub mod document;
-pub mod lexer;
-pub mod object;
-pub mod objstm;
-pub mod parser;
+mod document;
+mod lexer;
+mod object;
+mod objstm;
+mod parser;
 /// Parser configuration options
-pub mod parser_config;
-pub mod xref;
-pub mod xref_reconstruction;
+mod parser_config;
+mod xref;
+mod xref_reconstruction;
 
 // Stream decoders
-pub mod decoders;
+mod decoders;
 
-// PDF function evaluators (Type 4 PostScript calculator)
-pub mod functions;
 
 // Colour management (ICC profile handling)
-pub mod color;
+mod color;
 
 // Pluggable cryptographic backend (FIPS / sovereign-jurisdiction
 // providers). Issue #236.
-pub mod crypto;
+mod crypto;
 
 // Encryption support
-pub mod encryption;
+mod encryption;
 
 // Layout analysis
-pub mod geometry;
-pub mod layout;
+mod geometry;
+mod layout;
 
 // Text extraction
-pub mod content;
-pub mod extractors;
-pub mod fonts;
-pub mod optional_content;
-pub mod text;
+mod content;
+mod extractors;
+mod fonts;
+mod optional_content;
+mod text;
 
 // Document structure
 /// Core annotation types and enums per PDF spec
-pub mod annotation_types;
-pub mod annotations;
+mod annotation_types;
+mod annotations;
 /// Content elements for PDF generation
-pub mod elements;
-/// Cross-platform-safe filename slug helpers (shared, pure).
-pub mod filename;
-pub mod outline;
-/// True/destructive redaction + document sanitization (#231).
-pub mod redaction;
-/// Split a PDF into multiple PDFs at outline (bookmark) boundaries (#482).
-pub mod split_bookmarks;
+mod elements;
+mod outline;
 /// PDF logical structure (Tagged PDFs)
-pub mod structure;
+mod structure;
 
 /// Structured per-page extraction (`extract_structured`, #536)
-pub mod structured;
+mod structured;
 
 // Format converters
-pub mod converters;
+mod converters;
 
 // Pipeline architecture for text extraction
-pub mod pipeline;
+mod pipeline;
 
-// PDF writing/creation (v0.3.0)
-pub mod writer;
 
-// HTML + CSS → PDF pipeline (v0.3.35, issue #248). Hand-rolled tokenizer,
-// parser, selector matcher, cascade, layout glue, paginator, and paint
-// emitter. MIT/Apache-only deps (no MPL); see deny.toml + the v0.3.35
-// pre-flight audit doc for the rationale.
-pub mod html_css;
 
-// FDF/XFDF form data export (v0.3.3)
-pub mod fdf;
 
-// XFA forms support (v0.3.2)
-pub mod xfa;
 
-// PDF editing (v0.3.0)
-pub mod editor;
 
-// Text search (v0.3.0)
-pub mod search;
 
-// Page rendering to images (optional, v0.3.0)
-#[cfg(feature = "rendering")]
-#[cfg_attr(docsrs, doc(cfg(feature = "rendering")))]
-pub mod rendering;
 
-// Debug visualization for PDF analysis (optional, v0.3.0)
-#[cfg(feature = "rendering")]
-#[cfg_attr(docsrs, doc(cfg(feature = "rendering")))]
-pub mod debug;
 
-// Digital signatures (optional, v0.3.0)
-#[cfg(feature = "signatures")]
-#[cfg_attr(docsrs, doc(cfg(feature = "signatures")))]
-pub mod signatures;
 
-// Parallel page extraction (optional, v0.3.10)
-#[cfg(feature = "parallel")]
-#[cfg_attr(docsrs, doc(cfg(feature = "parallel")))]
-pub mod parallel;
 
-// Batch processing API (v0.3.10)
-#[cfg(not(target_arch = "wasm32"))]
-pub mod batch;
 
-// PDF/A compliance validation (v0.3.0)
-pub mod compliance;
 
-// High-level API (v0.3.0)
-pub mod api;
 
 // Re-export specific types from pipeline for use by converters
 pub use pipeline::XYCutStrategy;
 
 // Configuration
-pub mod config;
+mod config;
 
-// Hybrid classical + ML orchestration
-pub mod hybrid;
 
-// OCR - PaddleOCR via a pluggable inference backend (optional).
-// Native ONNX Runtime when `ocr` is on; otherwise the pure-Rust
-// `tract` backend (`ocr-tract`, which `ml` implies and the
-// browser/Deno/edge `wasm-ocr` build uses — issue #524). Exposing OCR
-// wherever the tract backend is available costs only the small OCR
-// module itself and keeps it host-testable without a native dylib.
-#[cfg(any(feature = "ocr", feature = "ocr-tract"))]
-#[cfg_attr(docsrs, doc(cfg(any(feature = "ocr", feature = "ocr-tract"))))]
-pub mod ocr;
 
 // C FFI for Go, Node.js, C# bindings (not available on wasm32)
 #[cfg(not(target_arch = "wasm32"))]
 pub mod ffi;
 
-// Python bindings (optional)
-#[cfg(feature = "python")]
-mod python;
 
-// WASM bindings (optional)
-#[cfg(any(target_arch = "wasm32", test))]
-#[cfg(feature = "wasm")]
-pub mod wasm;
 
 // Re-exports
 pub use annotation_types::{
@@ -324,10 +254,7 @@ pub use error::{Error, Result};
 pub use extractors::images::{PdfFilter, PdfImageHandle};
 pub use layout::PageText;
 pub use outline::{Destination, OutlineItem};
-pub use redaction::{
-    redact_content_stream, Classification, FontInfoMetrics, OcgPolicy, RedactionOptions,
-    RedactionRegion, RedactionReport, RegionSet,
-};
+
 pub use structured::{ColumnMode, RegionRole, StructuredPage, StructuredRegion};
 
 // Global font cache for batch processing
@@ -338,8 +265,6 @@ pub use fonts::global_cache::{
 // Global CMap cache management
 pub use fonts::cmap::{clear_cmap_cache, cmap_cache_size};
 
-#[cfg(feature = "parallel")]
-pub use parallel::{extract_all_markdown_parallel, extract_all_text_parallel, ParallelExtractor};
 
 // Internal utilities
 pub(crate) mod utils {
@@ -543,36 +468,6 @@ pub(crate) mod utils {
             .max_by_key(|&(_, n)| n)
             .filter(|&(_, n)| n * 2 >= total && total > 0)
             .map(|(deg, _)| deg)
-    }
-
-    /// Right-to-left variant of [`row_aware_span_cmp`] (issues #656/#657).
-    ///
-    /// Identical row banding (lines top-to-bottom), but orders spans
-    /// **right-to-left within a row** (X descending). A pure-RTL line's
-    /// logical reading order *is* its rightmost-first geometric order, so
-    /// sorting word-spans by descending X reconstructs logical order
-    /// directly from page geometry — independent of whether the producer
-    /// stored the run in visual or logical order. Used by the tagged
-    /// struct-tree assemblers, which otherwise have no span-order pass for
-    /// RTL (the untagged `reverse_rtl_visual_order_runs` is never reached
-    /// on tagged pages).
-    ///
-    /// Retained as a tested geometric utility: the tagged RTL assembler now
-    /// orders pure-RTL spans via `document::PdfDocument::order_pure_rtl_spans`
-    /// (font-relative line grouping), which subsumes the fixed-band comparator,
-    /// so this has no production caller at present.
-    #[inline]
-    #[allow(dead_code)]
-    pub fn row_aware_span_cmp_rtl(a_y: f32, a_x: f32, b_y: f32, b_x: f32) -> Ordering {
-        if !a_y.is_finite() || !b_y.is_finite() {
-            return safe_float_cmp(b_y, a_y).then_with(|| safe_float_cmp(b_x, a_x));
-        }
-        let band_a = (a_y / ROW_BAND_TOLERANCE_PT).round() as i32;
-        let band_b = (b_y / ROW_BAND_TOLERANCE_PT).round() as i32;
-        match band_b.cmp(&band_a) {
-            Ordering::Equal => safe_float_cmp(b_x, a_x).then_with(|| safe_float_cmp(b_y, a_y)),
-            other => other,
-        }
     }
 
     /// Sort spans into tategaki (vertical-writing) reading order:

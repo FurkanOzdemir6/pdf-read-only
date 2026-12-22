@@ -29,8 +29,6 @@
 use std::collections::BTreeMap;
 use std::str::FromStr;
 
-use super::error::AlgorithmKind;
-
 /// A cryptographic primitive `pdf_oxide` can be asked to perform.
 ///
 /// `#[non_exhaustive]` so post-quantum ids (`MlKem*`, `MlDsa*`,
@@ -170,42 +168,6 @@ impl AlgorithmId {
             .iter()
             .position(|&a| a == self)
             .expect("every AlgorithmId is in ALL")
-    }
-
-    /// The broad algorithm family, reusing the existing
-    /// [`AlgorithmKind`] so error/audit grouping stays DRY. Signature
-    /// ids report `SignatureSign` as their family; the sign-vs-verify
-    /// distinction is the orthogonal [`AlgorithmUse`] axis.
-    pub const fn kind(self) -> AlgorithmKind {
-        match self {
-            AlgorithmId::HashMd5
-            | AlgorithmId::HashSha1
-            | AlgorithmId::HashSha256
-            | AlgorithmId::HashSha384
-            | AlgorithmId::HashSha512 => AlgorithmKind::Hash,
-            AlgorithmId::CipherRc4
-            | AlgorithmId::CipherAes128Cbc
-            | AlgorithmId::CipherAes256Cbc => AlgorithmKind::SymmetricCipher,
-            AlgorithmId::SigRsaPkcs1v15Sha1
-            | AlgorithmId::SigRsaPkcs1v15Sha256
-            | AlgorithmId::SigRsaPkcs1v15Sha384
-            | AlgorithmId::SigRsaPkcs1v15Sha512
-            | AlgorithmId::SigRsaPssSha256
-            | AlgorithmId::SigRsaPssSha384
-            | AlgorithmId::SigRsaPssSha512
-            | AlgorithmId::SigEcdsaP256Sha256
-            | AlgorithmId::SigEcdsaP384Sha384
-            | AlgorithmId::SigMlDsa44
-            | AlgorithmId::SigMlDsa65
-            | AlgorithmId::SigMlDsa87 => AlgorithmKind::SignatureSign,
-            // ML-KEM is key *encapsulation*; classified under the
-            // existing `KeyDerivation` family (it establishes a shared
-            // key) so no new `AlgorithmKind` variant / match ripple —
-            // #230 Phase E governance vocab.
-            AlgorithmId::KemMlKem512 | AlgorithmId::KemMlKem768 | AlgorithmId::KemMlKem1024 => {
-                AlgorithmKind::KeyDerivation
-            },
-        }
     }
 
     /// Whether this primitive is FIPS 140-3 / SP 800-131A approved for
@@ -450,12 +412,6 @@ impl PolicyMode {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PolicyParseError(String);
 
-impl PolicyParseError {
-    /// The human-readable parse failure detail.
-    pub fn detail(&self) -> &str {
-        &self.0
-    }
-}
 
 impl std::fmt::Display for PolicyParseError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -502,18 +458,6 @@ impl SecurityPolicy {
         Self::builder(PolicyMode::Compat).build()
     }
 
-    /// `Strict`: read legacy OK, deny weak crypto on write / new
-    /// signatures.
-    pub fn strict() -> Self {
-        Self::builder(PolicyMode::Strict).build()
-    }
-
-    /// `FipsStrict`: deny all non-FIPS-approved primitives both
-    /// directions (SHA-1 historical-verify excepted).
-    pub fn fips_strict() -> Self {
-        Self::builder(PolicyMode::FipsStrict).build()
-    }
-
     /// Start building a policy from `mode`.
     pub fn builder(mode: PolicyMode) -> SecurityPolicyBuilder {
         SecurityPolicyBuilder {
@@ -528,30 +472,6 @@ impl SecurityPolicy {
     /// The policy's base mode.
     pub fn mode(&self) -> PolicyMode {
         self.mode
-    }
-
-    /// The `min_security_bits` Write floor in effect.
-    pub fn min_security_bits(&self) -> u16 {
-        self.min_security_bits
-    }
-
-    /// The minimum RSA modulus size (bits) permitted for signing
-    /// (#230 Phase D). `0` = no floor.
-    pub fn min_rsa_modulus_bits(&self) -> u16 {
-        self.min_rsa_modulus_bits
-    }
-
-    /// Whether an RSA signing key with a `modulus_bits`-bit modulus is
-    /// permitted (#230 Phase D). `Allow` when there is no floor
-    /// (`min_rsa_modulus_bits == 0`) or the modulus meets it; else
-    /// `Deny` (fail-closed — a weak key must not sign under a
-    /// hardened policy).
-    pub fn rsa_modulus_allowed(&self, modulus_bits: u32) -> Decision {
-        if self.min_rsa_modulus_bits == 0 || modulus_bits >= u32::from(self.min_rsa_modulus_bits) {
-            Decision::Allow
-        } else {
-            Decision::Deny
-        }
     }
 
     /// Decide whether `alg` may be used for `use_`.
@@ -595,22 +515,6 @@ impl SecurityPolicy {
         self.evaluate(alg, use_) == Decision::Allow
     }
 
-    /// The fail-closed decision for an algorithm id this build does
-    /// not recognise (always `Deny` in v0.3.50).
-    pub fn unknown_algorithm_decision(&self) -> Decision {
-        self.unknown_algorithm
-    }
-
-    /// Evaluate by string token (the shape the language bindings pass).
-    /// An unrecognised algorithm token resolves to
-    /// [`Self::unknown_algorithm_decision`] — **fail-closed**, never a
-    /// silent allow.
-    pub fn evaluate_token(&self, alg_token: &str, use_: AlgorithmUse) -> Decision {
-        match AlgorithmId::from_token(alg_token) {
-            Some(a) => self.evaluate(a, use_),
-            None => self.unknown_algorithm,
-        }
-    }
 }
 
 impl Default for SecurityPolicy {
@@ -641,30 +545,6 @@ impl SecurityPolicyBuilder {
     /// Explicitly deny `(alg, use_)` (terminal — deny always wins).
     pub fn deny(mut self, alg: AlgorithmId, use_: AlgorithmUse) -> Self {
         self.overrides.insert((alg, use_), Decision::Deny);
-        self
-    }
-
-    /// Set the `min_security_bits` Write floor (e.g. `256` to force
-    /// AES-256-only writes under `Strict`).
-    pub fn min_security_bits(mut self, bits: u16) -> Self {
-        self.min_security_bits = bits;
-        self
-    }
-
-    /// Set the minimum RSA modulus size (bits) permitted for signing
-    /// (#230 Phase D; e.g. `3072` for CNSA-2.0-class). `0` disables
-    /// the floor.
-    pub fn min_rsa_modulus_bits(mut self, bits: u16) -> Self {
-        self.min_rsa_modulus_bits = bits;
-        self
-    }
-
-    /// Decision for an algorithm id this build does not recognise.
-    /// Defaults to `Deny` (fail-closed) and v0.3.50 callers should not
-    /// relax it; exposed so the forward-shaped API can do so
-    /// deliberately later.
-    pub fn unknown_algorithm(mut self, decision: Decision) -> Self {
-        self.unknown_algorithm = decision;
         self
     }
 
@@ -751,63 +631,6 @@ impl std::fmt::Display for SecurityPolicy {
             write!(f, ";{verb}:{}@{}", alg.token(), use_.token())?;
         }
         Ok(())
-    }
-}
-
-/// One policy evaluation, for the audit seam (governance /
-/// CBOM-adjacent observability — see the #230 plan §3.7).
-#[derive(Debug, Clone, Copy)]
-pub struct AuditEvent {
-    /// The primitive evaluated.
-    pub algorithm: AlgorithmId,
-    /// The direction.
-    pub use_: AlgorithmUse,
-    /// The outcome.
-    pub decision: Decision,
-    /// The policy mode in effect.
-    pub mode: PolicyMode,
-}
-
-/// Receives [`AuditEvent`]s. The default is a no-op; a `log`-backed
-/// sink ships; consumers inject SIEM/OpenTelemetry sinks without
-/// `pdf_oxide` depending on them (Dependency Inversion).
-///
-/// A sink panic must never turn a deny into an allow or abort the
-/// process — the decorator (later increment) calls sinks defensively.
-pub trait AuditSink: Send + Sync {
-    /// Record one evaluation.
-    fn record(&self, event: &AuditEvent);
-}
-
-/// The default sink: drops every event.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct NoopAuditSink;
-
-impl AuditSink for NoopAuditSink {
-    fn record(&self, _event: &AuditEvent) {}
-}
-
-/// A sink that logs via the `log` crate — `debug!` for allow,
-/// `warn!` for deny. No new dependency (`log` is already pervasive).
-#[derive(Debug, Clone, Copy, Default)]
-pub struct LogAuditSink;
-
-impl AuditSink for LogAuditSink {
-    fn record(&self, e: &AuditEvent) {
-        match e.decision {
-            Decision::Allow => log::debug!(
-                "crypto-policy allow: {} {} (mode={})",
-                e.algorithm.token(),
-                e.use_.token(),
-                e.mode.token()
-            ),
-            Decision::Deny => log::warn!(
-                "crypto-policy DENY: {} {} (mode={})",
-                e.algorithm.token(),
-                e.use_.token(),
-                e.mode.token()
-            ),
-        }
     }
 }
 

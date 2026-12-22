@@ -1679,40 +1679,6 @@ fn has_split_modal_column_groups(grid: &GridStructure, most_common_count: usize)
     false
 }
 
-/// Backward compatibility: Indices of spans belonging to a table.
-#[derive(Debug, Clone)]
-pub struct DetectedTable {
-    /// Indices of spans that belong to this table.
-    pub span_indices: Vec<usize>,
-}
-
-/// Backward compatibility: Table detector wrapper.
-pub struct SpatialTableDetector {
-    /// Configuration for this detector.
-    pub config: TableDetectionConfig,
-}
-
-impl SpatialTableDetector {
-    /// Create a new detector with config.
-    pub fn with_config(config: TableDetectionConfig) -> Self {
-        Self { config }
-    }
-    /// Detect tables (wrapper).
-    pub fn detect_tables(&self, spans: &[TextSpan]) -> Vec<DetectedTable> {
-        detect_tables_from_spans_column_aware(spans, &self.config)
-            .into_iter()
-            .flat_map(|_| None)
-            .collect()
-    }
-    /// Detect tables using visual lines and text (hybrid).
-    pub fn detect_tables_hybrid(
-        &self,
-        spans: &[TextSpan],
-        lines: &[crate::elements::PathContent],
-    ) -> Vec<Table> {
-        detect_tables_with_lines(spans, lines, &self.config)
-    }
-}
 
 fn cluster_values(values: &[f32], tolerance: f32) -> Vec<f32> {
     let mut clusters: Vec<f32> = Vec::new();

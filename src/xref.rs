@@ -123,11 +123,6 @@ impl CrossRefTable {
         self.entries.get(&object_number)
     }
 
-    /// Check if an object exists in the xref table.
-    pub fn contains(&self, object_number: u32) -> bool {
-        self.entries.contains_key(&object_number)
-    }
-
     /// Get all object numbers in the table.
     pub fn all_object_numbers(&self) -> impl Iterator<Item = u32> + '_ {
         self.entries.keys().copied()

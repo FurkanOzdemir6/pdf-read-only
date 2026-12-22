@@ -18,9 +18,6 @@ impl StreamDecoder for BrotliDecoder {
         Ok(output)
     }
 
-    fn name(&self) -> &str {
-        "BrotliDecode"
-    }
 }
 
 #[cfg(test)]

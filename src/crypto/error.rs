@@ -102,9 +102,3 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// Convenience helper for providers to construct a uniform
-/// `AlgorithmNotPermitted` error.
-#[inline]
-pub fn not_permitted(kind: AlgorithmKind, name: &'static str, reason: &'static str) -> Error {
-    Error::AlgorithmNotPermitted { kind, name, reason }
-}

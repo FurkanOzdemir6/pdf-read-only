@@ -43,31 +43,6 @@ pub enum TextDensity {
 }
 
 impl TextDensity {
-    /// Classify text density based on character count in a sample.
-    ///
-    /// This uses a simple heuristic: count characters in a representative sample
-    /// and estimate document-wide density.
-    ///
-    /// # Arguments
-    /// * `char_count` - Total characters processed so far
-    /// * `page_count` - Number of pages processed
-    ///
-    /// # Returns
-    /// Classified density level
-    pub fn classify(char_count: usize, page_count: usize) -> Self {
-        if page_count == 0 {
-            return Self::Medium; // Default if unknown
-        }
-
-        let chars_per_page = char_count / page_count;
-
-        match chars_per_page {
-            0..=500 => Self::Low,
-            501..=2000 => Self::Medium,
-            _ => Self::High,
-        }
-    }
-
     /// Get density multiplier for adaptive scoring.
     ///
     /// Returns a factor (0.5-1.5) to multiply base scores:
@@ -81,26 +56,6 @@ impl TextDensity {
             Self::High => 1.4,   // More aggressive: 1.4× normal score
         }
     }
-}
-
-/// Check if a character code represents fullwidth CJK punctuation.
-///
-/// Fullwidth punctuation is typically used in CJK text and occupies the same
-/// width as CJK ideographs (one em square). These characters create stronger
-/// word boundaries than their ASCII equivalents.
-///
-/// # Arguments
-///
-/// * `code` - Unicode code point to check
-///
-/// # Returns
-///
-/// `true` if the character is fullwidth CJK punctuation
-pub fn is_fullwidth_punctuation(code: u32) -> bool {
-    is_sentence_ending_punctuation(code)
-        || is_enumeration_punctuation(code)
-        || is_bracket_punctuation(code)
-        || is_other_cjk_punctuation(code)
 }
 
 /// Check if a character is sentence-ending punctuation.
@@ -284,58 +239,6 @@ fn get_base_punctuation_score(code: u32) -> f32 {
     } else {
         0.0 // Not CJK punctuation
     }
-}
-
-/// Check if a character is opening bracket punctuation.
-///
-/// Opening brackets typically create a boundary before the enclosed content.
-///
-/// # Arguments
-///
-/// * `code` - Unicode code point to check
-///
-/// # Returns
-///
-/// `true` if the character is an opening bracket
-pub fn is_opening_bracket(code: u32) -> bool {
-    matches!(
-        code,
-        0x3008  // LEFT ANGLE BRACKET
-        | 0x300A // LEFT DOUBLE ANGLE BRACKET
-        | 0x300C // LEFT CORNER BRACKET
-        | 0x300E // LEFT WHITE CORNER BRACKET
-        | 0x3010 // LEFT BLACK LENTICULAR BRACKET
-        | 0x3014 // LEFT TORTOISE SHELL BRACKET
-        | 0xFF08 // FULLWIDTH LEFT PARENTHESIS
-        | 0xFF3B // FULLWIDTH LEFT SQUARE BRACKET
-        | 0xFF5B // FULLWIDTH LEFT CURLY BRACKET
-    )
-}
-
-/// Check if a character is closing bracket punctuation.
-///
-/// Closing brackets typically create a boundary after the enclosed content.
-///
-/// # Arguments
-///
-/// * `code` - Unicode code point to check
-///
-/// # Returns
-///
-/// `true` if the character is a closing bracket
-pub fn is_closing_bracket(code: u32) -> bool {
-    matches!(
-        code,
-        0x3009  // RIGHT ANGLE BRACKET
-        | 0x300B // RIGHT DOUBLE ANGLE BRACKET
-        | 0x300D // RIGHT CORNER BRACKET
-        | 0x300F // RIGHT WHITE CORNER BRACKET
-        | 0x3011 // RIGHT BLACK LENTICULAR BRACKET
-        | 0x3015 // RIGHT TORTOISE SHELL BRACKET
-        | 0xFF09 // FULLWIDTH RIGHT PARENTHESIS
-        | 0xFF3D // FULLWIDTH RIGHT SQUARE BRACKET
-        | 0xFF5D // FULLWIDTH RIGHT CURLY BRACKET
-    )
 }
 
 #[cfg(test)]

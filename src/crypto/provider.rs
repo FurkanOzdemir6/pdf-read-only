@@ -34,8 +34,7 @@
 
 use super::error::Result;
 use super::types::{
-    AesKeySize, EcCurve, HashAlgorithm, Padding, RsaPublicKey, RsaScheme, SigningAlgorithm,
-};
+    AesKeySize,  HashAlgorithm, Padding,   };
 
 /// Incremental hashing.
 ///
@@ -54,9 +53,6 @@ pub trait Hasher: Send {
     /// without paying for `Sized` constraints up the call stack.
     fn finalize(self: Box<Self>) -> Vec<u8>;
 
-    /// Reports the algorithm so callers can sanity-check the output
-    /// size or feed the right OID into a CMS construction.
-    fn algorithm(&self) -> HashAlgorithm;
 }
 
 /// Symmetric encryption operations PDF needs.
@@ -100,87 +96,6 @@ pub trait SymmetricCipher: Send + Sync {
     fn rc4(&self, key: &[u8], data: &[u8]) -> Result<Vec<u8>>;
 }
 
-/// Verify a digital signature.
-///
-/// SHA-1 is permitted here per NIST SP 800-131A (verification of
-/// historical signatures). Use [`Signer`] for generation — that path
-/// rejects SHA-1 under FIPS.
-pub trait SignatureVerifier: Send + Sync {
-    /// Verify an RSA-PKCS#1-v1.5 signature over the raw *message* bytes.
-    ///
-    /// The implementation hashes `message` with `hash` internally — the
-    /// same convention as `verify_rsa_pss` and `verify_ecdsa`. Passing
-    /// the message (rather than a pre-computed digest) allows providers
-    /// that only expose a message-level API (e.g., aws-lc-rs 1.x) to
-    /// implement this without a lower-level primitive.
-    fn verify_rsa_pkcs1v15(
-        &self,
-        pubkey: &RsaPublicKey<'_>,
-        hash: HashAlgorithm,
-        message: &[u8],
-        signature: &[u8],
-    ) -> Result<()>;
-
-    /// Verify an RSA-PSS signature over the *message* bytes (PSS
-    /// internally applies the hash; salt length defaults to digest
-    /// size per RFC 8017 §9.1).
-    fn verify_rsa_pss(
-        &self,
-        pubkey: &RsaPublicKey<'_>,
-        hash: HashAlgorithm,
-        message: &[u8],
-        signature: &[u8],
-    ) -> Result<()>;
-
-    /// Verify an ECDSA signature over the *message* bytes. The
-    /// implementation applies the standard hash for the curve
-    /// (SHA-256 for P-256, SHA-384 for P-384) — `aws-lc-rs` and the
-    /// `p256` / `p384` crates' `Verifier::verify` already hash
-    /// internally.
-    ///
-    /// `pubkey_sec1` is the SEC1-encoded uncompressed public point
-    /// (`0x04 || X || Y`); `signature_der` is the ASN.1 DER-encoded
-    /// signature (the form CMS / X.509 carry).
-    fn verify_ecdsa(
-        &self,
-        curve: EcCurve,
-        pubkey_sec1: &[u8],
-        message: &[u8],
-        signature_der: &[u8],
-    ) -> Result<()>;
-}
-
-/// Opaque signing handle.
-///
-/// Separating the handle type from the trait lets a provider back
-/// `Signer` with anything: a software RSA key parsed from PKCS#8, an
-/// HSM session, a Cloud KMS reference, a smart-card PKCS#11 slot. The
-/// handle just has to remember its [`SigningAlgorithm`] and
-/// `sign(message)`.
-///
-/// # PDF context
-///
-/// `signer.rs::create_pkcs7_signature` only needs the final signing
-/// step to be opaque — DER/PEM key loading + CMS construction stay in
-/// non-trait code. The trait is therefore intentionally narrow.
-pub trait Signer: Send {
-    /// Reports which `(asymmetric algo, hash)` pair this signer
-    /// produces. Callers use this to populate the CMS
-    /// `digestAlgorithm` and `signatureAlgorithm` fields.
-    fn algorithm(&self) -> SigningAlgorithm;
-
-    /// Sign `message`. For RSA-PKCS#1-v1.5 the caller passes a
-    /// pre-built `DigestInfo` (algorithm OID + hashed bytes) and the
-    /// signer applies raw RSA. For RSA-PSS and ECDSA the caller
-    /// passes either the raw message (PSS internally hashes) or the
-    /// pre-computed digest (ECDSA), as documented per scheme.
-    ///
-    /// The exact "what does `message` mean" contract follows what the
-    /// existing CMS construction expects, so Phase 4 can keep
-    /// `signer.rs` byte-equal.
-    fn sign(&self, message: &[u8]) -> Result<Vec<u8>>;
-}
-
 /// The root trait that ties everything together.
 ///
 /// Implementations live in:
@@ -212,46 +127,5 @@ pub trait CryptoProvider: Send + Sync + 'static {
     /// at call time under FIPS.
     fn symmetric(&self) -> &dyn SymmetricCipher;
 
-    /// Returns the signature verification implementation.
-    fn verifier(&self) -> &dyn SignatureVerifier;
-
-    /// Fill `out` with cryptographically strong random bytes. Both
-    /// providers source this from the OS RNG; `RustCryptoProvider`
-    /// uses `getrandom`, `AwsLcProvider` uses
-    /// `aws_lc_rs::rand::SystemRandom`.
-    fn random_bytes(&self, out: &mut [u8]) -> Result<()>;
-
-    /// Build a [`Signer`] from the provided [`SigningKeyMaterial`].
-    /// Software providers parse the PEM/DER bytes; HSM/PKCS#11
-    /// providers ignore the bytes path and instead consume their
-    /// own handle variant (the enum is `#[non_exhaustive]` so adding
-    /// `Pkcs11Slot` later isn't a breaking change).
-    fn signer(&self, key: &SigningKeyMaterial<'_>) -> Result<Box<dyn Signer>>;
 }
 
-/// Material for constructing a [`Signer`].
-///
-/// `#[non_exhaustive]` so HSM/Cloud-KMS providers can add their own
-/// variants in a follow-up release.
-#[non_exhaustive]
-#[derive(Debug)]
-pub enum SigningKeyMaterial<'a> {
-    /// PKCS#8 DER-encoded private key bytes. Software providers
-    /// (`RustCryptoProvider`, `AwsLcProvider`) parse this directly.
-    Pkcs8Der {
-        /// Algorithm hint so the provider knows which scheme + hash
-        /// to bind into the resulting signer.
-        algo: SigningAlgorithm,
-        /// PKCS#8 DER bytes.
-        bytes: &'a [u8],
-    },
-    /// PKCS#1 DER-encoded RSA private key (legacy software keys).
-    Pkcs1Der {
-        /// RSA padding scheme the resulting signer should apply.
-        scheme: RsaScheme,
-        /// Message digest the signer should use.
-        hash: HashAlgorithm,
-        /// PKCS#1 DER bytes.
-        bytes: &'a [u8],
-    },
-}

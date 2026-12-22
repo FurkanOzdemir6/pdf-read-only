@@ -128,15 +128,6 @@ impl Default for FlateDecoder {
     }
 }
 
-impl FlateDecoder {
-    /// Creates a decoder that rejects any stream decompressing to more than
-    /// `limit` bytes. Use this to tighten or relax the default 256 MB cap.
-    pub fn with_limit(limit: u64) -> Self {
-        Self {
-            max_decompressed_bytes: limit,
-        }
-    }
-}
 
 impl StreamDecoder for FlateDecoder {
     fn decode(&self, input: &[u8]) -> Result<Vec<u8>> {
@@ -396,9 +387,6 @@ impl StreamDecoder for FlateDecoder {
         }
     }
 
-    fn name(&self) -> &str {
-        "FlateDecode"
-    }
 }
 
 #[cfg(test)]

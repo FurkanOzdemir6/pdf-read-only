@@ -98,24 +98,6 @@ impl Default for ParserOptions {
 }
 
 impl ParserOptions {
-    /// Strict mode: fail on any parsing error
-    ///
-    /// Use this for validating PDF compliance or when parsing trusted files.
-    pub fn strict() -> Self {
-        Self {
-            strict: true,
-            skip_invalid_objects: false,
-            max_errors: 1,
-            max_nesting: 100, // PDF spec recommended limit
-            allow_missing_endobj: false,
-            allow_malformed_streams: false,
-            max_decompression_ratio: 100,
-            max_decompressed_size: 100 * 1024 * 1024, // 100 MB
-            max_recursion_depth: 100,
-            max_file_size: 500 * 1024 * 1024, // 500 MB
-        }
-    }
-
     /// Lenient mode: attempt to recover from parsing errors
     ///
     /// Use this for parsing potentially malformed PDFs from untrusted sources.
@@ -135,38 +117,6 @@ impl ParserOptions {
         }
     }
 
-    /// Very lenient mode: maximum compatibility
-    ///
-    /// Use this for extracting data from heavily damaged PDFs.
-    /// Warning: may produce incorrect results for valid PDFs.
-    pub fn very_lenient() -> Self {
-        Self {
-            strict: false,
-            skip_invalid_objects: true,
-            max_errors: 0,    // Unlimited
-            max_nesting: 200, // Higher limit for very lenient mode
-            allow_missing_endobj: true,
-            allow_malformed_streams: true,
-            max_decompression_ratio: 200, // Higher for damaged PDFs
-            max_decompressed_size: 200 * 1024 * 1024, // 200 MB
-            max_recursion_depth: 200,
-            max_file_size: 1024 * 1024 * 1024, // 1 GB
-        }
-    }
-
-    /// Check if we should continue parsing after an error
-    #[allow(dead_code)]
-    pub(crate) fn should_continue(&self, error_count: usize) -> bool {
-        if self.strict {
-            return false;
-        }
-
-        if self.max_errors == 0 {
-            return true; // Unlimited errors
-        }
-
-        error_count < self.max_errors
-    }
 }
 
 #[cfg(test)]

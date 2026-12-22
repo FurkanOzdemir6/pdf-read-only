@@ -5525,7 +5525,6 @@ fn is_non_sensible_symbol(s: &str) -> bool {
 // Removed old implementation - replaced with compact AGL lookup above
 // Old code: ~350 lines of match arms with ~200 hardcoded glyphs
 // New code: 4281 glyphs from official Adobe Glyph List via perfect hash map
-#[allow(dead_code)]
 fn _old_glyph_name_to_unicode_removed() {
     // This function body intentionally left empty.
     // The old match-based implementation has been replaced with

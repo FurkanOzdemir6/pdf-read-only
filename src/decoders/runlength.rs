@@ -62,9 +62,6 @@ impl StreamDecoder for RunLengthDecoder {
         Ok(output)
     }
 
-    fn name(&self) -> &str {
-        "RunLengthDecode"
-    }
 }
 
 #[cfg(test)]
