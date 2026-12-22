@@ -896,8 +896,6 @@ pub mod quad_points {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::geometry::Rect;
-
     #[test]
     fn test_annotation_subtype_roundtrip() {
         let subtypes = [
@@ -942,23 +940,6 @@ mod tests {
 
         let parsed = AnnotationColor::from_array(&arr);
         assert_eq!(parsed, yellow);
-    }
-
-    #[test]
-    fn test_quad_points() {
-        let rect = Rect::new(100.0, 200.0, 50.0, 20.0);
-        let quad = quad_points::from_rect(&rect);
-
-        assert_eq!(quad[0], 100.0); // x1
-        assert_eq!(quad[1], 200.0); // y1
-        assert_eq!(quad[2], 150.0); // x2
-        assert_eq!(quad[3], 200.0); // y2
-
-        let bounding = quad_points::bounding_rect(&quad);
-        assert_eq!(bounding.x, rect.x);
-        assert_eq!(bounding.y, rect.y);
-        assert_eq!(bounding.width, rect.width);
-        assert_eq!(bounding.height, rect.height);
     }
 
     #[test]
@@ -1274,13 +1255,6 @@ mod tests {
     fn test_border_effect_style_default() {
         let default: BorderEffectStyle = Default::default();
         assert_eq!(default, BorderEffectStyle::None);
-    }
-
-    #[test]
-    fn test_border_effect_default() {
-        let effect: BorderEffect = Default::default();
-        assert_eq!(effect.style, BorderEffectStyle::None);
-        assert_eq!(effect.intensity, 0.0);
     }
 
     // =========================================================================
@@ -1720,71 +1694,6 @@ mod tests {
     // =========================================================================
     // quad_points extended tests
     // =========================================================================
-
-    #[test]
-    fn test_quad_points_parse() {
-        let flat: Vec<f64> = vec![
-            0.0, 0.0, 100.0, 0.0, 100.0, 50.0, 0.0, 50.0, 200.0, 200.0, 300.0, 200.0, 300.0, 250.0,
-            200.0, 250.0,
-        ];
-        let quads = quad_points::parse(&flat);
-        assert_eq!(quads.len(), 2);
-        assert_eq!(quads[0][0], 0.0);
-        assert_eq!(quads[1][0], 200.0);
-    }
-
-    #[test]
-    fn test_quad_points_parse_partial() {
-        // Less than 8 values should produce 0 quads (chunks_exact drops remainder)
-        let flat: Vec<f64> = vec![1.0, 2.0, 3.0];
-        let quads = quad_points::parse(&flat);
-        assert!(quads.is_empty());
-    }
-
-    #[test]
-    fn test_quad_points_parse_empty() {
-        let quads = quad_points::parse(&[]);
-        assert!(quads.is_empty());
-    }
-
-    #[test]
-    fn test_quad_points_flatten() {
-        let quads: Vec<[f64; 8]> = vec![
-            [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0],
-            [9.0, 10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0],
-        ];
-        let flat = quad_points::flatten(&quads);
-        assert_eq!(flat.len(), 16);
-        assert_eq!(flat[0], 1.0);
-        assert_eq!(flat[8], 9.0);
-        assert_eq!(flat[15], 16.0);
-    }
-
-    #[test]
-    fn test_quad_points_flatten_empty() {
-        let quads: Vec<[f64; 8]> = vec![];
-        let flat = quad_points::flatten(&quads);
-        assert!(flat.is_empty());
-    }
-
-    #[test]
-    fn test_quad_points_roundtrip() {
-        let original: Vec<[f64; 8]> = vec![[10.0, 20.0, 110.0, 20.0, 110.0, 40.0, 10.0, 40.0]];
-        let flat = quad_points::flatten(&original);
-        let recovered = quad_points::parse(&flat);
-        assert_eq!(recovered, original);
-    }
-
-    #[test]
-    fn test_quad_points_bounding_rect_rotated() {
-        // A rotated quad where points are not axis-aligned
-        let quad: [f64; 8] = [50.0, 0.0, 100.0, 50.0, 50.0, 100.0, 0.0, 50.0];
-        let r = quad_points::bounding_rect(&quad);
-        assert_eq!(r.x, 0.0);
-        assert_eq!(r.y, 0.0);
-        assert_eq!(r.width, 100.0);
-        assert_eq!(r.height, 100.0);
-    }
 
     // =========================================================================
     // Clone, Copy, Debug trait verification

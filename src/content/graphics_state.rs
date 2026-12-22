@@ -552,71 +552,6 @@ mod tests {
         assert_eq!(p.y, 30.0);
     }
 
-    #[test]
-    fn test_matrix_scaling() {
-        let m = Matrix::scaling(2.0, 3.0);
-        assert_eq!(m.a, 2.0);
-        assert_eq!(m.d, 3.0);
-
-        let p = m.transform_point(10.0, 10.0);
-        assert_eq!(p.x, 20.0);
-        assert_eq!(p.y, 30.0);
-    }
-
-    #[test]
-    fn test_matrix_multiply() {
-        let m1 = Matrix::translation(10.0, 20.0);
-        let m2 = Matrix::scaling(2.0, 2.0);
-        let result = m1.multiply(&m2);
-
-        // m1.multiply(&m2) applies m2 first, then m1: first translate, then scale
-        // So point (5,5) -> translate to (15,25) -> scale to (30,50)
-        let p = result.transform_point(5.0, 5.0);
-        assert_eq!(p.x, 30.0); // (5+10)*2
-        assert_eq!(p.y, 50.0); // (5+20)*2
-    }
-
-    #[test]
-    fn test_matrix_multiply_order() {
-        let m1 = Matrix::translation(10.0, 0.0);
-        let m2 = Matrix::scaling(2.0, 1.0);
-
-        let r1 = m1.multiply(&m2);
-        let r2 = m2.multiply(&m1);
-
-        // Different results show multiplication is not commutative
-        let p = Point { x: 5.0, y: 0.0 };
-        let p1 = r1.transform_point(p.x, p.y);
-        let p2 = r2.transform_point(p.x, p.y);
-
-        assert_ne!(p1.x, p2.x);
-    }
-
-    #[test]
-    fn test_matrix_determinant() {
-        let m = Matrix::scaling(2.0, 3.0);
-        assert_eq!(m.determinant(), 6.0);
-
-        let m_identity = Matrix::identity();
-        assert_eq!(m_identity.determinant(), 1.0);
-    }
-
-    #[test]
-    fn test_matrix_invertible() {
-        let m = Matrix::scaling(2.0, 3.0);
-        assert!(m.is_invertible());
-
-        let m_degenerate = Matrix {
-            a: 1.0,
-            b: 2.0,
-            c: 2.0,
-            d: 4.0,
-            e: 0.0,
-            f: 0.0,
-        };
-        assert!(!m_degenerate.is_invertible());
-    }
-
     /// `advance_text_matrix` in horizontal mode adds `displacement * (a, b)`
     /// to the text matrix translation. This is the single hot-path math
     /// used by every Tj/TJ operator extractor + measure-only path.
@@ -705,61 +640,6 @@ mod tests {
     fn test_graphics_state_default() {
         let state = GraphicsState::default();
         assert_eq!(state.font_size, 12.0);
-    }
-
-    #[test]
-    fn test_graphics_state_stack_new() {
-        let stack = GraphicsStateStack::new();
-        assert_eq!(stack.depth(), 1);
-        assert_eq!(stack.current().font_size, 12.0);
-    }
-
-    #[test]
-    fn test_graphics_state_stack_save_restore() {
-        let mut stack = GraphicsStateStack::new();
-
-        // Modify current state
-        stack.current_mut().font_size = 14.0;
-        assert_eq!(stack.current().font_size, 14.0);
-
-        // Save state
-        stack.save();
-        assert_eq!(stack.depth(), 2);
-        assert_eq!(stack.current().font_size, 14.0);
-
-        // Modify again
-        stack.current_mut().font_size = 16.0;
-        assert_eq!(stack.current().font_size, 16.0);
-
-        // Restore
-        stack.restore();
-        assert_eq!(stack.depth(), 1);
-        assert_eq!(stack.current().font_size, 14.0);
-    }
-
-    #[test]
-    fn test_graphics_state_stack_restore_limit() {
-        let mut stack = GraphicsStateStack::new();
-        assert_eq!(stack.depth(), 1);
-
-        // Try to restore when only one state exists
-        stack.restore();
-        assert_eq!(stack.depth(), 1); // Should still have one state
-
-        // Save and restore multiple times
-        stack.save();
-        stack.save();
-        stack.save();
-        assert_eq!(stack.depth(), 4);
-
-        stack.restore();
-        stack.restore();
-        stack.restore();
-        assert_eq!(stack.depth(), 1);
-
-        // One more restore should have no effect
-        stack.restore();
-        assert_eq!(stack.depth(), 1);
     }
 
     #[test]

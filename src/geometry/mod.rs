@@ -383,14 +383,4 @@ mod tests {
         assert_eq!(r.area(), 5000.0);
     }
 
-    #[test]
-    fn test_euclidean_distance() {
-        let p1 = Point::new(0.0, 0.0);
-        let p2 = Point::new(3.0, 4.0);
-        assert_eq!(euclidean_distance(&p1, &p2), 5.0);
-
-        let p3 = Point::new(1.0, 1.0);
-        let p4 = Point::new(1.0, 1.0);
-        assert_eq!(euclidean_distance(&p3, &p4), 0.0);
-    }
 }

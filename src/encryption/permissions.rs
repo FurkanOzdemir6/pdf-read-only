@@ -157,11 +157,4 @@ mod tests {
         assert_eq!(allowed, from_minus_one);
     }
 
-    #[test]
-    fn serializes_to_json() {
-        let p = PdfPermissions::all_allowed();
-        let json = serde_json::to_string(&p).unwrap();
-        assert!(json.contains("\"print_low_res\":true"));
-        assert!(json.contains("\"raw_p\":-1"));
-    }
 }

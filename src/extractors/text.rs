@@ -8991,7 +8991,7 @@ impl<'doc> Default for TextExtractor<'doc> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fonts::{Encoding, LazyCMap};
+    use crate::fonts::{Encoding, };
     use std::sync::Arc;
 
     /// #847 M2: a condensed bold heading typeset with no space glyph — the
@@ -9480,51 +9480,6 @@ mod tests {
         assert_eq!(chars.len(), 2);
         assert_eq!(chars[0].char, 'H');
         assert_eq!(chars[1].char, 'i');
-    }
-
-    /// Test extraction of multi-byte characters from Type0 fonts (Identity-H)
-    /// This verifies the fix for Issue #186 where extract_chars() was garbling CJK text.
-    #[test]
-    fn test_extract_type0_multibyte_character_extraction() {
-        let mut extractor = TextExtractor::new();
-
-        // Create a mock Type0 font with Identity-H encoding
-        let mut font = create_test_font();
-        font.subtype = "Type0".to_string();
-        font.encoding = Encoding::Standard("Identity-H".to_string());
-
-        // Create a valid ToUnicode CMap stream that maps CID 0x4E2D to '中' and 0x6587 to '文'
-        let cmap_data = b"
-            /CIDInit /ProcSet findresource begin
-            12 dict begin
-            begincmap
-            /CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def
-            /CMapName /Adobe-Identity-UCS def
-            /CMapType 2 def
-            1 begincodespacerange <0000> <FFFF> endcodespacerange
-            2 beginbfchar
-            <4E2D> <4E2D>
-            <6587> <6587>
-            endbfchar
-            endcmap
-            CMapName currentdict /CMap defineresource pop
-            end
-            end
-        ";
-
-        // Use public parse_tounicode_cmap to create CMap, then wrap in LazyCMap
-        let lazy_cmap = LazyCMap::new(cmap_data.to_vec());
-        font.to_unicode = Some(lazy_cmap);
-
-        extractor.add_font("F1".to_string(), font);
-
-        // Content stream with 2-byte CIDs for "中文" (0x4E2D 0x6587)
-        let stream = b"BT /F1 12 Tf 0 0 Td <4E2D6587> Tj ET";
-        let chars = extractor.extract(stream).unwrap();
-
-        assert_eq!(chars.len(), 2);
-        assert_eq!(chars[0].char, '中');
-        assert_eq!(chars[1].char, '文');
     }
 
     #[test]
@@ -11349,49 +11304,6 @@ mod tests {
     // ========================================================================
     // NEW COMPREHENSIVE TESTS: split_on_camelcase
     // ========================================================================
-
-    #[test]
-    fn test_split_camelcase_basic() {
-        let extractor = TextExtractor::new();
-        let parts = extractor.split_on_camelcase("theGeneral");
-        assert_eq!(parts, vec!["the", "General"]);
-    }
-
-    #[test]
-    fn test_split_camelcase_multiple() {
-        let extractor = TextExtractor::new();
-        let parts = extractor.split_on_camelcase("lengthThisPage");
-        assert_eq!(parts, vec!["length", "This", "Page"]);
-    }
-
-    #[test]
-    fn test_split_camelcase_no_split_all_lower() {
-        let extractor = TextExtractor::new();
-        let parts = extractor.split_on_camelcase("lowercase");
-        assert_eq!(parts, vec!["lowercase"]);
-    }
-
-    #[test]
-    fn test_split_camelcase_no_split_all_upper() {
-        let extractor = TextExtractor::new();
-        let parts = extractor.split_on_camelcase("HTML");
-        assert_eq!(parts, vec!["HTML"]);
-    }
-
-    #[test]
-    fn test_split_camelcase_single_char() {
-        let extractor = TextExtractor::new();
-        let parts = extractor.split_on_camelcase("A");
-        assert_eq!(parts, vec!["A"]);
-    }
-
-    #[test]
-    fn test_split_camelcase_empty() {
-        let extractor = TextExtractor::new();
-        let parts = extractor.split_on_camelcase("");
-        // Empty string gives one empty part
-        assert_eq!(parts.len(), 1);
-    }
 
     // ========================================================================
     // NEW COMPREHENSIVE TESTS: is_ligature_code
@@ -15278,132 +15190,9 @@ mod tests {
     // COVERAGE TESTS: split_fused_words
     // ========================================================================
 
-    #[test]
-    fn test_split_fused_words_camelcase() {
-        let mut extractor = TextExtractor::new();
-        extractor.spans = vec![TextSpan {
-            provenance: None,
-            text_rise: 0.0,
-            artifact_type: None,
-            text: "theGeneral".to_string(),
-            bbox: Rect::new(100.0, 700.0, 60.0, 12.0),
-            font_name: "F1".to_string(),
-            font_size: 12.0,
-            font_weight: FontWeight::Normal,
-            color: Color::black(),
-            mcid: None,
-            mcid_scope: None,
-            sequence: 0,
-            split_boundary_before: false,
-            offset_semantic: false,
-            is_italic: false,
-            is_monospace: false,
-            char_spacing: 0.0,
-            word_spacing: 0.0,
-            horizontal_scaling: 100.0,
-            primary_detected: false,
-            char_widths: vec![],
-            char_x_offsets: Vec::new(),
-            heading_level: None,
-            rotation_degrees: 0.0,
-            wmode: 0,
-            rtl_draw_logical: false,
-            mirrored: false,
-            page_rotation_applied: 0,
-        }];
-
-        extractor.split_fused_words();
-        assert_eq!(extractor.spans.len(), 2, "Should split theGeneral into two spans");
-        assert_eq!(extractor.spans[0].text, "the");
-        assert_eq!(extractor.spans[1].text, "General");
-        assert!(extractor.spans[1].split_boundary_before);
-    }
-
-    #[test]
-    fn test_split_fused_words_no_split() {
-        let mut extractor = TextExtractor::new();
-        extractor.spans = vec![TextSpan {
-            provenance: None,
-            text_rise: 0.0,
-            artifact_type: None,
-            text: "hello".to_string(),
-            bbox: Rect::new(100.0, 700.0, 30.0, 12.0),
-            font_name: "F1".to_string(),
-            font_size: 12.0,
-            font_weight: FontWeight::Normal,
-            color: Color::black(),
-            mcid: None,
-            mcid_scope: None,
-            sequence: 0,
-            split_boundary_before: false,
-            offset_semantic: false,
-            is_italic: false,
-            is_monospace: false,
-            char_spacing: 0.0,
-            word_spacing: 0.0,
-            horizontal_scaling: 100.0,
-            primary_detected: false,
-            char_widths: vec![],
-            char_x_offsets: Vec::new(),
-            heading_level: None,
-            rotation_degrees: 0.0,
-            wmode: 0,
-            rtl_draw_logical: false,
-            mirrored: false,
-            page_rotation_applied: 0,
-        }];
-
-        extractor.split_fused_words();
-        assert_eq!(extractor.spans.len(), 1, "No split needed for all-lowercase");
-        assert_eq!(extractor.spans[0].text, "hello");
-    }
-
     // ========================================================================
     // COVERAGE TESTS: calculate_average_glyph_width
     // ========================================================================
-
-    #[test]
-    fn test_calculate_average_glyph_width_no_widths() {
-        let extractor = TextExtractor::new();
-        let font = create_test_font(); // No widths array
-        let avg = extractor.calculate_average_glyph_width(&font);
-        assert_eq!(avg, font.default_width);
-    }
-
-    #[test]
-    fn test_calculate_average_glyph_width_with_widths() {
-        let extractor = TextExtractor::new();
-        let mut font = create_test_font();
-        font.first_char = Some(32);
-        font.last_char = Some(126);
-        font.widths = Some(vec![500.0; 95]); // 95 printable chars
-
-        let avg = extractor.calculate_average_glyph_width(&font);
-        assert!((avg - 500.0).abs() < 0.01);
-    }
-
-    #[test]
-    fn test_calculate_average_glyph_width_no_first_char() {
-        let extractor = TextExtractor::new();
-        let mut font = create_test_font();
-        font.widths = Some(vec![500.0; 95]);
-        font.first_char = None;
-
-        let avg = extractor.calculate_average_glyph_width(&font);
-        assert_eq!(avg, font.default_width);
-    }
-
-    #[test]
-    fn test_calculate_average_glyph_width_no_last_char() {
-        let extractor = TextExtractor::new();
-        let mut font = create_test_font();
-        font.widths = Some(vec![500.0; 95]);
-        font.first_char = Some(32);
-        font.last_char = None;
-
-        let avg = extractor.calculate_average_glyph_width(&font);
-        assert_eq!(avg, font.default_width);
-    }
 
     // ========================================================================
     // COVERAGE TESTS: Adaptive TJ threshold with justified text

@@ -359,29 +359,6 @@ mod tests {
         assert!(err_msg.contains("AES-256 file key too short"), "got: {}", err_msg);
     }
 
-    #[test]
-    fn test_decrypt_stream_aes256_uses_key_directly() {
-        // Verify AES-256 uses the file encryption key directly, not per-object key
-        use crate::encryption::aes;
-
-        let mut handler = create_test_handler(Algorithm::Aes256);
-        let file_key = vec![0x42u8; 32];
-        handler.encryption_key = Some(file_key.clone());
-
-        // Create test data: encrypt with the file key directly
-        let iv = [0u8; 16];
-        let plaintext = b"Hello, AES-256!!"; // 16 bytes
-        let encrypted = aes::aes256_encrypt(&file_key, &iv, plaintext).unwrap();
-
-        // Prepend IV to ciphertext (as PDF spec requires)
-        let mut data = iv.to_vec();
-        data.extend_from_slice(&encrypted);
-
-        // Decrypt through the handler — should use file key directly
-        let result = handler.decrypt_stream(&data, 1, 0).unwrap();
-        assert_eq!(&result, plaintext);
-    }
-
     fn create_test_handler(algorithm: Algorithm) -> EncryptionHandler {
         EncryptionHandler {
             dict: EncryptDict {

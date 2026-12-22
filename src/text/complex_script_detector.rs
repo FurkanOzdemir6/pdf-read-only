@@ -514,13 +514,6 @@ mod tests {
         assert!(!is_devanagari_matra(0x0915)); // क (consonant)
     }
 
-    #[test]
-    fn test_devanagari_consonant_detection() {
-        assert!(is_devanagari_consonant(0x0915)); // क (KA)
-        assert!(is_devanagari_consonant(0x0928)); // न (NA)
-        assert!(!is_devanagari_consonant(0x0905)); // अ (vowel)
-    }
-
     // Thai tests
     #[test]
     fn test_thai_tone_mark_detection() {

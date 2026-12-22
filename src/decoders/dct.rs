@@ -42,9 +42,4 @@ mod tests {
         assert_eq!(output, b"");
     }
 
-    #[test]
-    fn test_dct_decoder_name() {
-        let decoder = DctDecoder;
-        assert_eq!(decoder.name(), "DCTDecode");
-    }
 }

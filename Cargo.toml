@@ -90,6 +90,9 @@ sha2 = "0.11"                                # SHA-256 for newer encryption
 stringprep = "0.1"                           # SASLprep for Unicode PDF passwords (R>=5)
 serde = { version = "1.0", features = ["derive"] }
 
+[dev-dependencies]
+hex-literal = "1.1.0"
+
 [features]
 default = ["legacy-crypto"]
 # MD5 for the keys of PDF files with the older encryption (R4 and before)

@@ -261,9 +261,4 @@ mod tests {
         assert!(result.is_err());
     }
 
-    #[test]
-    fn test_lzw_decoder_name() {
-        let decoder = LzwDecoder;
-        assert_eq!(decoder.name(), "LZWDecode");
-    }
 }

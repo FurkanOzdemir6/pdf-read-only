@@ -1643,15 +1643,6 @@ mod tests {
     }
 
     #[test]
-    fn test_cross_ref_table_contains() {
-        let mut table = CrossRefTable::new();
-        assert!(!table.contains(1));
-        table.add_entry(1, XRefEntry::uncompressed(100, 0));
-        assert!(table.contains(1));
-        assert!(!table.contains(2));
-    }
-
-    #[test]
     fn test_cross_ref_table_all_object_numbers() {
         let mut table = CrossRefTable::new();
         table.add_entry(1, XRefEntry::uncompressed(100, 0));

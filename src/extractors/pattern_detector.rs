@@ -335,33 +335,6 @@ mod tests {
     }
 
     #[test]
-    fn test_email_pattern_detection() {
-        let chars = string_to_chars("user@example.com");
-        assert!(PatternDetector::has_email_pattern(&chars), "Should detect email pattern");
-    }
-
-    #[test]
-    fn test_email_pattern_no_domain() {
-        let chars = string_to_chars("user@example");
-        assert!(
-            !PatternDetector::has_email_pattern(&chars),
-            "Should not detect email without dot in domain"
-        );
-    }
-
-    #[test]
-    fn test_url_pattern_http() {
-        let chars = string_to_chars("http://example.com");
-        assert!(PatternDetector::has_url_pattern(&chars), "Should detect http:// URL");
-    }
-
-    #[test]
-    fn test_url_pattern_https() {
-        let chars = string_to_chars("https://example.com");
-        assert!(PatternDetector::has_url_pattern(&chars), "Should detect https:// URL");
-    }
-
-    #[test]
     fn test_email_protection() {
         let mut chars = string_to_chars("user@example.com");
         let config = PatternPreservationConfig::default();

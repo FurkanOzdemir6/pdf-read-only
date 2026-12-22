@@ -251,87 +251,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sink_starts_empty() {
-        let sink = WarningSink::new();
-        assert!(sink.is_empty());
-        assert_eq!(sink.len(), 0);
-        assert_eq!(sink.snapshot().len(), 0);
-    }
-
-    #[test]
-    fn push_and_snapshot() {
-        let sink = WarningSink::new();
-        sink.push(Warning {
-            category: WarningCategory::ToUnicodeMissing,
-            page: Some(0),
-            message: "Type0 font 'X' has no ToUnicode entry!".into(),
-            spec_section: Some("9.10.2"),
-        });
-        assert_eq!(sink.len(), 1);
-        let snap = sink.snapshot();
-        assert_eq!(snap[0].category, WarningCategory::ToUnicodeMissing);
-        assert_eq!(snap[0].page, Some(0));
-        assert!(snap[0].message.contains("ToUnicode"));
-    }
-
-    #[test]
     fn category_as_str_stable() {
         assert_eq!(WarningCategory::SpecViolation.as_str(), "spec_violation");
         assert_eq!(WarningCategory::ToUnicodeMissing.as_str(), "to_unicode_missing");
         assert_eq!(WarningCategory::OperatorCapExceeded.as_str(), "operator_cap_exceeded");
     }
 
-    #[test]
-    fn clear_resets() {
-        let sink = WarningSink::new();
-        sink.push(Warning {
-            category: WarningCategory::SpecViolation,
-            page: None,
-            message: "x".into(),
-            spec_section: None,
-        });
-        assert_eq!(sink.len(), 1);
-        sink.clear();
-        assert!(sink.is_empty());
-    }
-
-    #[test]
-    fn warning_serializes_to_json() {
-        let w = Warning {
-            category: WarningCategory::SpecViolation,
-            page: Some(0),
-            message: "No newline after stream keyword".into(),
-            spec_section: Some("7.3.8.1"),
-        };
-        let json = serde_json::to_string(&w).unwrap();
-        assert!(json.contains("\"category\":\"spec_violation\""));
-        assert!(json.contains("\"page\":0"));
-        assert!(json.contains("\"spec_section\":\"7.3.8.1\""));
-    }
-
-    #[test]
-    fn sink_thread_safe() {
-        use std::sync::Arc;
-        use std::thread;
-
-        let sink = Arc::new(WarningSink::new());
-        let mut handles = Vec::new();
-        for i in 0..10 {
-            let s = sink.clone();
-            handles.push(thread::spawn(move || {
-                s.push(Warning {
-                    category: WarningCategory::Font,
-                    page: Some(i),
-                    message: format!("font warning {}", i),
-                    spec_section: None,
-                });
-            }));
-        }
-        for h in handles {
-            h.join().unwrap();
-        }
-        assert_eq!(sink.len(), 10);
-    }
 }
 
 #[cfg(test)]

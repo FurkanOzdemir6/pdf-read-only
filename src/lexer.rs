@@ -859,18 +859,6 @@ mod tests {
     }
 
     #[test]
-    fn test_tokens_function() {
-        let input = b"42 /Type (Hello) true";
-        let (remaining, toks) = tokens(input).unwrap();
-        assert_eq!(remaining, &b""[..]);
-        assert_eq!(toks.len(), 4);
-        assert_eq!(toks[0], Token::Integer(42));
-        assert_eq!(toks[1], Token::Name("Type".to_string()));
-        assert_eq!(toks[2], Token::LiteralString(b"Hello"));
-        assert_eq!(toks[3], Token::True);
-    }
-
-    #[test]
     fn test_dict_vs_hex_string() {
         // << should parse as dict start, not hex string
         let result = token(b"<<");

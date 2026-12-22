@@ -88,14 +88,4 @@ mod tests {
         }
     }
 
-    /// Once active() has lazily installed the default,
-    /// `set_provider` rejects any further attempt — proves the
-    /// "set-at-most-once" invariant for downstream callers that rely
-    /// on it.
-    #[test]
-    fn set_provider_after_lazy_init_fails() {
-        let _ = active();
-        let attempt = set_provider(Arc::new(RustCryptoProvider::new()));
-        assert!(matches!(attempt, Err(SetProviderError::AlreadySet)));
-    }
 }

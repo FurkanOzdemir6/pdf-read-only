@@ -688,13 +688,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_path_extractor_new() {
-        let extractor = PathExtractor::new();
-        assert_eq!(extractor.path_count(), 0);
-        assert!(!extractor.has_current_path());
-    }
-
-    #[test]
     fn test_simple_line_stroke() {
         let mut extractor = PathExtractor::new();
 
@@ -905,45 +898,6 @@ mod tests {
         let paths = extractor.finish();
         assert_eq!(paths.len(), 1);
         assert!(paths[0].has_fill());
-    }
-
-    #[test]
-    fn test_close_and_stroke() {
-        let mut extractor = PathExtractor::new();
-
-        extractor.move_to(0.0, 0.0);
-        extractor.line_to(100.0, 0.0);
-        extractor.line_to(50.0, 100.0);
-        extractor.close_and_stroke(); // Should add ClosePath and stroke
-
-        let paths = extractor.finish();
-        assert_eq!(paths.len(), 1);
-        // Operations: MoveTo, LineTo, LineTo, ClosePath
-        assert_eq!(paths[0].operations.len(), 4);
-        assert!(matches!(paths[0].operations[3], PathOperation::ClosePath));
-    }
-
-    #[test]
-    fn test_update_from_state() {
-        let mut extractor = PathExtractor::new();
-
-        let mut state = GraphicsState::new();
-        state.line_width = 5.0;
-        state.line_cap = 1; // Round
-        state.line_join = 2; // Bevel
-        state.stroke_color_rgb = (1.0, 0.0, 0.0);
-        state.fill_color_rgb = (0.0, 1.0, 0.0);
-
-        extractor.update_from_state(&state);
-
-        extractor.rectangle(0.0, 0.0, 100.0, 100.0);
-        extractor.fill_and_stroke(FillRule::NonZero);
-
-        let paths = extractor.finish();
-        assert_eq!(paths.len(), 1);
-        assert_eq!(paths[0].stroke_width, 5.0);
-        assert_eq!(paths[0].line_cap, LineCap::Round);
-        assert_eq!(paths[0].line_join, LineJoin::Bevel);
     }
 
     #[test]

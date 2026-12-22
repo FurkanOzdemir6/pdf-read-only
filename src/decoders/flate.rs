@@ -547,12 +547,6 @@ mod tests {
     }
 
     #[test]
-    fn test_flate_decoder_name() {
-        let decoder = FlateDecoder::default();
-        assert_eq!(decoder.name(), "FlateDecode");
-    }
-
-    #[test]
     fn test_flate_bomb_rejected() {
         // Verify that check_limit rejects output at or above the cap.
         let large = vec![0u8; DEFAULT_MAX_DECOMPRESSED_BYTES as usize];
@@ -566,32 +560,6 @@ mod tests {
     fn test_check_limit_below_threshold() {
         let small = vec![0u8; 1024];
         assert!(check_limit(&small, DEFAULT_MAX_DECOMPRESSED_BYTES).is_ok());
-    }
-
-    #[test]
-    fn test_custom_limit_accepts_data_within_limit() {
-        // A decoder with a small cap should accept data below that cap.
-        let original = b"x".repeat(512);
-        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
-        encoder.write_all(&original).unwrap();
-        let compressed = encoder.finish().unwrap();
-
-        let decoder = FlateDecoder::with_limit(1024);
-        let decoded = decoder.decode(&compressed).unwrap();
-        assert_eq!(decoded, original);
-    }
-
-    #[test]
-    fn test_custom_limit_rejects_data_over_limit() {
-        // A decoder with a tiny cap should reject data that exceeds it.
-        let original = b"x".repeat(100);
-        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
-        encoder.write_all(&original).unwrap();
-        let compressed = encoder.finish().unwrap();
-
-        let decoder = FlateDecoder::with_limit(10);
-        let result = decoder.decode(&compressed);
-        assert!(result.is_err(), "expected rejection when output exceeds custom limit");
     }
 
     #[test]

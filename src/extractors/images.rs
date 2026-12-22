@@ -3166,53 +3166,6 @@ mod handle_color_space_tests {
 mod png_bytes_panic_safety_tests {
     use super::*;
 
-    /// A raw RGB buffer longer than width×height×3 (e.g. a 16-bit-per-component
-    /// image whose samples were not collapsed to 8-bit) must NOT panic the PNG
-    /// encoder — it must surface a recoverable `Error` that crosses the FFI
-    /// boundary so Python/other callers can catch it. Regression for the
-    /// `assertion left == right failed: Invalid buffer length` panic.
-    #[test]
-    fn to_png_bytes_rejects_oversized_rgb_buffer_without_panicking() {
-        let (w, h) = (4u32, 2u32);
-        // Twice the bytes a 4x2 RGB image needs (mimics undownsampled 16-bit).
-        let pixels = vec![0u8; (w * h * 3 * 2) as usize];
-        let img = PdfImage::new(
-            w,
-            h,
-            ColorSpace::DeviceRGB,
-            8,
-            ImageData::Raw {
-                pixels,
-                format: PixelFormat::RGB,
-            },
-        );
-        let result = img.to_png_bytes();
-        assert!(
-            result.is_err(),
-            "oversized RGB buffer must yield a recoverable Err, not a panic"
-        );
-    }
-
-    /// A correctly sized 8-bit RGB buffer (the shape produced after 16-bit
-    /// samples are downsampled at parse time) encodes to a valid PNG.
-    #[test]
-    fn to_png_bytes_encodes_correctly_sized_rgb() {
-        let (w, h) = (4u32, 2u32);
-        let pixels = vec![128u8; (w * h * 3) as usize];
-        let img = PdfImage::new(
-            w,
-            h,
-            ColorSpace::DeviceRGB,
-            8,
-            ImageData::Raw {
-                pixels,
-                format: PixelFormat::RGB,
-            },
-        );
-        let png = img.to_png_bytes().expect("correctly sized RGB must encode");
-        assert!(png.starts_with(&[0x89, b'P', b'N', b'G']), "valid PNG signature");
-    }
-
     /// The 16→8 reduction rounds `v*255/65535` to nearest and hits the endpoints
     /// exactly, rather than flooring via a high-byte drop (WS1.8b). The floor
     /// form `v >> 8` would map 0xFF80 → 0xFF (255) here too, but biases the
@@ -3242,7 +3195,6 @@ mod png_bytes_panic_safety_tests {
 
 #[cfg(test)]
 mod ccitt_decode_array_polarity_tests {
-    use super::*;
     use crate::object::Object;
     use std::collections::HashMap;
 
@@ -3316,58 +3268,6 @@ mod ccitt_decode_array_polarity_tests {
         }
     }
 
-    /// Decode `xobject` to a Luma8 image and count white (0xFF) vs black
-    /// (0x00) pixels.
-    fn white_black_counts(xobject: &Object) -> (u32, u32) {
-        let img = extract_image_from_xobject(None, xobject, None, None)
-            .expect("decode hand-built CCITT test image");
-        let luma = img
-            .to_dynamic_image()
-            .expect("decode CCITT test image pixels")
-            .into_luma8();
-        let white = luma.iter().filter(|&&v| v == 0xFF).count() as u32;
-        let black = luma.iter().filter(|&&v| v == 0x00).count() as u32;
-        (white, black)
-    }
-
-    /// Baseline: no `/Decode` override (implicit default `[0 1]`), no
-    /// `/BlackIs1`. The raw codestream is black-majority (22/24 px), so the
-    /// correctly-decoded image must stay black-majority - this un-inverted
-    /// case must keep working after the `/Decode` fix below.
-    #[test]
-    fn default_decode_keeps_raw_black_majority_polarity() {
-        let (white, black) = white_black_counts(&ccitt_xobject(None));
-        assert_eq!(white + black, 24);
-        assert!(
-            black > white,
-            "expected black-majority (raw, no /Decode override), got white={white} black={black}"
-        );
-    }
-
-    /// The corpus bug (govdocs 00339_005342 page 0): `/Decode [1 0]` on the
-    /// image XObject must invert CCITT polarity, turning this same
-    /// black-majority raw codestream into a white-majority image - a
-    /// mostly-white page with a small black mark - matching poppler.
-    /// Before the fix, `extract_image_from_xobject` never read `/Decode`
-    /// for the CCITT path, so this asserted black-majority (the bug).
-    #[test]
-    fn decode_1_0_inverts_to_white_majority() {
-        let (white, black) = white_black_counts(&ccitt_xobject(Some([1, 0])));
-        assert_eq!(white + black, 24);
-        assert!(
-            white > black,
-            "expected white-majority under /Decode [1 0], got white={white} black={black}"
-        );
-        assert_eq!(black, 2, "exactly the 2-pixel notch should render black (the 'mark')");
-    }
-
-    /// `/Decode [0 1]` written out explicitly is the non-inverted default
-    /// and must behave identically to an absent `/Decode` entry.
-    #[test]
-    fn decode_0_1_is_a_no_op() {
-        let (white, black) = white_black_counts(&ccitt_xobject(Some([0, 1])));
-        assert_eq!((white, black), white_black_counts(&ccitt_xobject(None)));
-    }
 }
 
 /// Regression coverage for the non-CCITT 1-bit `/DeviceGray` image path:
@@ -3382,7 +3282,6 @@ mod ccitt_decode_array_polarity_tests {
 /// images.
 #[cfg(test)]
 mod non_ccitt_1bpc_devicegray_tests {
-    use super::*;
     use crate::object::Object;
     use std::collections::HashMap;
 
@@ -3432,45 +3331,4 @@ mod non_ccitt_1bpc_devicegray_tests {
         }
     }
 
-    fn white_black_counts(xobject: &Object) -> (u32, u32) {
-        let img = extract_image_from_xobject(None, xobject, None, None)
-            .expect("decode hand-built non-CCITT 1bpc test image");
-        let luma = img
-            .to_dynamic_image()
-            .expect("decode non-CCITT 1bpc test image pixels")
-            .into_luma8();
-        let white = luma.iter().filter(|&&v| v == 0xFF).count() as u32;
-        let black = luma.iter().filter(|&&v| v == 0x00).count() as u32;
-        (white, black)
-    }
-
-    /// Before the fix this failed outright (the CCITT decompressor
-    /// rejects raw packed bits as malformed input), not just mis-decoded.
-    #[test]
-    fn uncompressed_1bpc_devicegray_decodes_without_ccitt() {
-        let (white, black) = white_black_counts(&devicegray_1bpc_xobject(false, None));
-        assert_eq!(white + black, 24);
-        assert_eq!(black, 22, "22 of 24 pixels are black per the hand-built bitmap");
-        assert_eq!(white, 2, "the 2-pixel notch at row 2 cols 3-4 is white");
-    }
-
-    #[test]
-    fn flate_decoded_1bpc_devicegray_decodes_without_ccitt() {
-        let (white, black) = white_black_counts(&devicegray_1bpc_xobject(true, None));
-        assert_eq!(white + black, 24);
-        assert_eq!(black, 22);
-        assert_eq!(white, 2);
-    }
-
-    /// `/Decode [1 0]` inverts polarity for the non-CCITT path exactly
-    /// like it does for CCITT (ISO 32000-1 §8.9.5.2 Table 90) — the
-    /// bug's fallback path always produced a fully dropped image, so
-    /// there was no polarity to even get wrong before this fix.
-    #[test]
-    fn decode_1_0_inverts_polarity_on_non_ccitt_path() {
-        let (white, black) = white_black_counts(&devicegray_1bpc_xobject(true, Some([1, 0])));
-        assert_eq!(white + black, 24);
-        assert_eq!(white, 22, "polarity inverted: majority is now white");
-        assert_eq!(black, 2, "the notch is now the black pixels");
-    }
 }

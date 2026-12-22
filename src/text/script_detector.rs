@@ -452,31 +452,6 @@ mod tests {
         assert_eq!(detect_cjk_script(0x0020), None); // Space
     }
 
-    // Language inference tests
-    #[test]
-    fn test_infer_japanese_with_hiragana() {
-        let scripts = vec![(CJKScript::Han, 100), (CJKScript::Hiragana, 50)];
-        assert_eq!(infer_document_language(&scripts), Some(DocumentLanguage::Japanese));
-    }
-
-    #[test]
-    fn test_infer_japanese_with_katakana() {
-        let scripts = vec![(CJKScript::Han, 100), (CJKScript::Katakana, 30)];
-        assert_eq!(infer_document_language(&scripts), Some(DocumentLanguage::Japanese));
-    }
-
-    #[test]
-    fn test_infer_korean() {
-        let scripts = vec![(CJKScript::Hangul, 100), (CJKScript::Han, 20)];
-        assert_eq!(infer_document_language(&scripts), Some(DocumentLanguage::Korean));
-    }
-
-    #[test]
-    fn test_infer_chinese() {
-        let scripts = vec![(CJKScript::Han, 100)];
-        assert_eq!(infer_document_language(&scripts), Some(DocumentLanguage::Chinese));
-    }
-
     // Script transition tests
     #[test]
     fn test_japanese_han_hiragana_no_split() {

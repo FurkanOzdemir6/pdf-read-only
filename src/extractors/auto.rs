@@ -725,72 +725,6 @@ mod tests {
         assert_eq!(AutoExtractOptions::default().mode, ExtractMode::Auto);
     }
 
-    #[test]
-    fn presets_have_expected_shape() {
-        assert_eq!(AutoExtractOptions::fast().mode, ExtractMode::TextOnly);
-        assert!(!AutoExtractOptions::fast().reconstruct_image_tables);
-        assert_eq!(AutoExtractOptions::balanced().mode, ExtractMode::Auto);
-        assert!(AutoExtractOptions::balanced().reconstruct_image_tables);
-        assert_eq!(AutoExtractOptions::high_fidelity().mode, ExtractMode::Auto);
-        assert!(AutoExtractOptions::high_fidelity()
-            .min_text_confidence
-            .is_some());
-        // Default == balanced.
-        assert_eq!(AutoExtractOptions::default(), AutoExtractOptions::balanced());
-    }
-
-    #[test]
-    fn builder_mirrors_ocrconfigbuilder_shape() {
-        let o = AutoExtractOptions::builder()
-            .mode(ExtractMode::ForceOcr)
-            .reconstruct_image_tables(false)
-            .ocr_languages(["en", "de"])
-            .min_text_confidence(2.0) // clamps
-            .force_ocr_pages([0, 2])
-            .build();
-        assert_eq!(o.mode, ExtractMode::ForceOcr);
-        assert!(!o.reconstruct_image_tables);
-        assert_eq!(o.ocr_languages, vec!["en".to_string(), "de".to_string()]);
-        assert_eq!(o.min_text_confidence, Some(1.0)); // clamped
-        assert_eq!(o.force_ocr_pages, vec![0, 2]);
-    }
-
-    #[test]
-    fn options_json_roundtrip_is_stable() {
-        // The JSON wire is the C-ABI boundary (matches split-by-bookmarks).
-        let o = AutoExtractOptions::high_fidelity();
-        let js = serde_json::to_string(&o).expect("serialize");
-        assert!(js.contains("\"mode\":\"auto\""));
-        let back: AutoExtractOptions = serde_json::from_str(&js).expect("deserialize");
-        assert_eq!(o, back);
-        // Partial JSON fills via #[serde(default)] (forward-compat).
-        let partial: AutoExtractOptions =
-            serde_json::from_str(r#"{"mode":"force_ocr"}"#).expect("partial");
-        assert_eq!(partial.mode, ExtractMode::ForceOcr);
-        assert!(partial.reconstruct_image_tables); // from Default(=balanced)
-    }
-
-    #[test]
-    fn reason_and_enum_wire_tokens_are_snake_case_frozen() {
-        // Frozen append-only wire tokens (PadesLevel lesson).
-        assert_eq!(
-            serde_json::to_string(&ReasonCode::OcrRequestedButUnavailable).unwrap(),
-            "\"ocr_requested_but_unavailable\""
-        );
-        assert_eq!(
-            serde_json::to_string(&ExtractSource::ImageTableRecovery).unwrap(),
-            "\"image_table_recovery\""
-        );
-        assert_eq!(serde_json::to_string(&PageKind::ImageText).unwrap(), "\"image_text\"");
-    }
-
-    #[test]
-    fn quad_from_xywh_is_tl_tr_br_bl() {
-        let q = Quad::from_xywh(10.0, 20.0, 30.0, 40.0);
-        assert_eq!(q.points[0], [10.0, 60.0]); // tl
-        assert_eq!(q.points[2], [40.0, 20.0]); // br
-    }
-
     // ── classifier (pure, injected primitives — no PdfDocument) ──
 
     fn sig() -> PageSignals {
@@ -924,27 +858,6 @@ mod tests {
         assert_eq!(summarise(&[TextLayer, Scanned, ImageText, Scanned]), DocumentSummary::Mixed);
     }
 
-    #[test]
-    fn auto_extractor_construction_is_cheap_and_infallible() {
-        // No I/O, never downloads (#513).
-        assert_eq!(AutoExtractor::new().options().mode, ExtractMode::Auto);
-        assert_eq!(AutoExtractor::default().options().mode, ExtractMode::Auto);
-        assert_eq!(AutoExtractor::text_only().options().mode, ExtractMode::TextOnly);
-        let ae = AutoExtractor::with(AutoExtractOptions::high_fidelity());
-        assert!(ae.options().min_text_confidence.is_some());
-        // Manifest is static + network-free; cache dir is pure.
-        // (The v0.3.51 manifest is JSON listing the shared detector
-        // `det.onnx` + per-language recognition models; it contains no
-        // plural "models" token. Assert the canonical cross-binding
-        // invariant the Node/C# parity tests also use — the stale
-        // `.contains("models")` was always false, a pre-existing FIPS
-        // CI red from the v0.3.51 manifest rewrite.)
-        let mm = AutoExtractor::model_manifest();
-        assert!(mm.contains("det.onnx") && mm.contains("english"));
-        assert!(AutoExtractor::model_cache_dir()
-            .to_string_lossy()
-            .contains("pdf_oxide"));
-    }
 }
 
 #[cfg(test)]

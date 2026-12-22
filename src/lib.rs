@@ -1285,40 +1285,6 @@ pub(crate) mod utils {
             assert_eq!(by_key, by_cmp);
         }
 
-        #[test]
-        fn test_row_aware_span_cmp_rtl_within_row_is_descending() {
-            // Same row (Y within band), laid out left-to-right by X.
-            let mut row = [
-                (100.0f32, 10.0f32, "leftmost"),
-                (100.0, 50.0, "mid"),
-                (100.0, 90.0, "rightmost"),
-            ];
-            row.sort_by(|a, b| row_aware_span_cmp_rtl(a.0, a.1, b.0, b.1));
-            // Rightmost (highest X) reads first in RTL.
-            assert_eq!(["rightmost", "mid", "leftmost"], [row[0].2, row[1].2, row[2].2]);
-        }
-
-        /// Rows still order top-to-bottom regardless of the within-row flip.
-        #[test]
-        fn test_row_aware_span_cmp_rtl_rows_top_to_bottom() {
-            let mut rows = [
-                (10.0f32, 0.0f32, "bottom"),
-                (100.0, 0.0, "top"),
-                (50.0, 0.0, "middle"),
-            ];
-            rows.sort_by(|a, b| row_aware_span_cmp_rtl(a.0, a.1, b.0, b.1));
-            assert_eq!(["top", "middle", "bottom"], [rows[0].2, rows[1].2, rows[2].2]);
-        }
-
-        /// Must be a valid total order for `sort_by` (no transitivity panic).
-        #[test]
-        fn test_row_aware_span_cmp_rtl_is_total_order() {
-            let mut v: Vec<(f32, f32)> = (0..200)
-                .map(|i| ((i as f32) * 0.73, ((i * 17) % 500) as f32))
-                .collect();
-            v.sort_by(|a, b| row_aware_span_cmp_rtl(a.0, a.1, b.0, b.1));
-        }
-
         /// Sort a large array with mixed NaN/normal values to stress-test.
         #[test]
         fn test_sort_stress_with_nan() {

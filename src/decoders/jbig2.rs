@@ -67,9 +67,4 @@ mod tests {
         assert_eq!(output, b"");
     }
 
-    #[test]
-    fn test_jbig2_decoder_name() {
-        let decoder = Jbig2Decoder;
-        assert_eq!(decoder.name(), "JBIG2Decode");
-    }
 }

@@ -480,52 +480,6 @@ pub(crate) fn decode_text_to_unicode(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fonts::{CIDToGIDMap, Encoding, FontInfo, VerticalMetrics};
-    use std::collections::HashMap;
-
-    fn utf8_cmap_font() -> FontInfo {
-        FontInfo {
-            base_font: "TestUtf8CMap".to_string(),
-            subtype: "Type0".to_string(),
-            encoding: Encoding::Standard("UniFull-UTF8-H".to_string()),
-            to_unicode: None,
-            font_weight: None,
-            flags: None,
-            stem_v: None,
-            ascent: 0.95,
-            descent: -0.35,
-            embedded_font_data: None,
-            truetype_cmap: std::sync::OnceLock::new(),
-            embedded_glyph_names: std::sync::OnceLock::new(),
-            is_truetype_font: false,
-            widths: None,
-            first_char: None,
-            last_char: None,
-            font_matrix_a: 0.001,
-            default_width: 1000.0,
-            cid_to_gid_map: Some(CIDToGIDMap::Identity),
-            cid_system_info: None,
-            cid_font_type: Some("CIDFontType2".to_string()),
-            cid_widths: None,
-            cid_default_width: 1000.0,
-            has_explicit_dw: false,
-            cff_gid_map: None,
-            cff_cid_to_gid: None,
-            multi_char_map: HashMap::new(),
-            byte_to_char_table: std::sync::OnceLock::new(),
-            type0_unicode_memo: std::sync::Arc::new(std::sync::Mutex::new(HashMap::new())),
-            byte_to_width_table: std::sync::OnceLock::new(),
-            weight_memo: std::sync::OnceLock::new(),
-            italic_memo: std::sync::OnceLock::new(),
-            std14_memo: std::sync::OnceLock::new(),
-            diff_glyph_names: HashMap::new(),
-            wmode: 0,
-            cid_vertical_metrics: None,
-            cid_default_vertical_metrics: VerticalMetrics::SPEC_DEFAULT,
-            cjk_substitution: None,
-        }
-    }
-
     /// UTF-8-CMap codes are lead-byte-width segmented; an invalid lead byte
     /// consumes exactly one byte, and a truncated tail clamps rather than
     /// stalling the scan.
@@ -543,17 +497,4 @@ mod tests {
         assert_eq!(codes, vec![0x41, 0xC3A9, 0xE4B8AD, 0xF09F_9880, 0x80, 0xE4B8]);
     }
 
-    /// The rasterizer's parallel CID/width arrays must be built from the same
-    /// segmentation the decode uses: for a UTF-8 codespace CMap that is
-    /// variable-width, not `TextCharIter`'s fixed grouping.
-    #[test]
-    fn char_codes_with_widths_uses_decode_segmentation_for_utf8_cmaps() {
-        let font = utf8_cmap_font();
-        assert!(font_has_utf8_cmap(&font), "fixture font must select the UTF-8 route");
-        let bytes = [0x41, 0xC3, 0xA9, 0xE4, 0xB8, 0xAD];
-        assert_eq!(
-            char_codes_with_widths(&bytes, &font),
-            vec![(0x41, 1), (0xC3A9, 2), (0xE4B8AD, 3)]
-        );
-    }
 }

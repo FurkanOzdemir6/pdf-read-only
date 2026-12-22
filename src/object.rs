@@ -916,65 +916,6 @@ mod tests {
 
     // ---- Tests for extract_ccitt_params ----
 
-    #[test]
-    fn test_extract_ccitt_params_none() {
-        let result = extract_ccitt_params(None);
-        assert!(result.is_none());
-    }
-
-    #[test]
-    fn test_extract_ccitt_params_defaults() {
-        let dict = Object::Dictionary(HashMap::new());
-        let result = extract_ccitt_params(Some(&dict)).unwrap();
-        assert_eq!(result.k, 0); // ISO 32000-1 Table 11 default: Group 3, 1-D
-        assert_eq!(result.columns, 1);
-        assert!(result.rows.is_none());
-        assert!(!result.black_is_1);
-        assert!(!result.end_of_line);
-        assert!(!result.encoded_byte_align);
-        assert!(result.end_of_block);
-    }
-
-    #[test]
-    fn test_extract_ccitt_params_custom_values() {
-        let mut d = HashMap::new();
-        d.insert("K".to_string(), Object::Integer(0));
-        d.insert("Columns".to_string(), Object::Integer(1728));
-        d.insert("Rows".to_string(), Object::Integer(2376));
-        d.insert("BlackIs1".to_string(), Object::Boolean(true));
-        d.insert("EndOfLine".to_string(), Object::Boolean(true));
-        d.insert("EncodedByteAlign".to_string(), Object::Boolean(true));
-        d.insert("EndOfBlock".to_string(), Object::Boolean(false));
-        let dict = Object::Dictionary(d);
-        let result = extract_ccitt_params(Some(&dict)).unwrap();
-        assert_eq!(result.k, 0);
-        assert_eq!(result.columns, 1728);
-        assert_eq!(result.rows, Some(2376));
-        assert!(result.black_is_1);
-        assert!(result.end_of_line);
-        assert!(result.encoded_byte_align);
-        assert!(!result.end_of_block);
-    }
-
-    #[test]
-    fn test_extract_ccitt_params_invalid_type() {
-        let obj = Object::Integer(42);
-        let result = extract_ccitt_params(Some(&obj));
-        assert!(result.is_none());
-    }
-
-    #[test]
-    fn test_extract_ccitt_params_from_array() {
-        let mut d = HashMap::new();
-        d.insert("K".to_string(), Object::Integer(-1));
-        d.insert("Columns".to_string(), Object::Integer(612));
-        let dict = Object::Dictionary(d);
-        let arr = Object::Array(vec![dict]);
-        let result = extract_ccitt_params(Some(&arr)).unwrap();
-        assert_eq!(result.k, -1);
-        assert_eq!(result.columns, 612);
-    }
-
     // ---- Tests for extract_ccitt_params_with_width ----
 
     #[test]

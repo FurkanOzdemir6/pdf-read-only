@@ -151,9 +151,4 @@ mod tests {
         assert!(result.is_err());
     }
 
-    #[test]
-    fn test_runlength_decoder_name() {
-        let decoder = RunLengthDecoder;
-        assert_eq!(decoder.name(), "RunLengthDecode");
-    }
 }

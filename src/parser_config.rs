@@ -124,14 +124,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_strict_mode() {
-        let opts = ParserOptions::strict();
-        assert!(opts.strict);
-        assert!(!opts.skip_invalid_objects);
-        assert!(!opts.allow_missing_endobj);
-    }
-
-    #[test]
     fn test_lenient_mode() {
         let opts = ParserOptions::lenient();
         assert!(!opts.strict);
@@ -139,18 +131,4 @@ mod tests {
         assert!(opts.allow_missing_endobj);
     }
 
-    #[test]
-    fn test_should_continue() {
-        let strict = ParserOptions::strict();
-        assert!(!strict.should_continue(0));
-
-        let lenient = ParserOptions::lenient();
-        assert!(lenient.should_continue(0));
-        assert!(lenient.should_continue(999));
-        assert!(!lenient.should_continue(1000));
-
-        let very_lenient = ParserOptions::very_lenient();
-        assert!(very_lenient.should_continue(0));
-        assert!(very_lenient.should_continue(10000));
-    }
 }

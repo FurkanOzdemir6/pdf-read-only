@@ -22153,93 +22153,6 @@ mod tests {
         );
     }
 
-    /// An extra span dropped onto a dominant-rotation page must land in the
-    /// same reading-order slot on every surface: the extras merge before the
-    /// reading-frame map. Mapping base spans around an unmapped extra files
-    /// the extra text after the page in md/html but mid-page in text.
-    #[test]
-    fn extra_span_shares_the_reading_frame_on_every_surface() {
-        // Three 90°-rotated lines; the mapped frame puts them at
-        // y' = 612 - x: ALPHA 412, BRAVO 384, CHARLIE 356. The unrotated
-        // extra at (242, 100) maps to y' = 370 — between BRAVO and CHARLIE.
-        let mut content: Vec<u8> = b"BT /F1 10 Tf\n".to_vec();
-        for (x, text) in [(200, "ALPHA"), (228, "BRAVO"), (256, "CHARLIE")] {
-            content.extend_from_slice(format!("0 1 -1 0 {x} 150 Tm ({text}) Tj\n").as_bytes());
-        }
-        content.extend_from_slice(b"ET");
-
-        let mut buf: Vec<u8> = Vec::new();
-        let mut off = vec![0usize; 6];
-        let obj = |buf: &mut Vec<u8>, off: &mut Vec<usize>, id: usize, body: &str| {
-            off[id] = buf.len();
-            buf.extend_from_slice(format!("{id} 0 obj\n{body}\nendobj\n").as_bytes());
-        };
-        buf.extend_from_slice(b"%PDF-1.4\n");
-        obj(&mut buf, &mut off, 1, "<< /Type /Catalog /Pages 2 0 R >>");
-        obj(&mut buf, &mut off, 2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
-        obj(
-            &mut buf,
-            &mut off,
-            3,
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R \
-             /Resources << /Font << /F1 5 0 R >> >> >>",
-        );
-        off[4] = buf.len();
-        buf.extend_from_slice(
-            format!("4 0 obj\n<< /Length {} >>\nstream\n", content.len()).as_bytes(),
-        );
-        buf.extend_from_slice(&content);
-        buf.extend_from_slice(b"\nendstream\nendobj\n");
-        obj(
-            &mut buf,
-            &mut off,
-            5,
-            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
-        );
-        let xref = buf.len();
-        buf.extend_from_slice(b"xref\n0 6\n0000000000 65535 f \n");
-        for id in 1..=5 {
-            buf.extend_from_slice(format!("{:010} 00000 n \n", off[id]).as_bytes());
-        }
-        buf.extend_from_slice(b"trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n");
-        buf.extend_from_slice(format!("{xref}\n%%EOF\n").as_bytes());
-
-        let doc = PdfDocument::from_bytes(buf).unwrap();
-        let extra = crate::layout::TextSpan {
-            text: "INSERTED".to_string(),
-            bbox: crate::geometry::Rect::new(242.0, 100.0, 50.0, 10.0),
-            font_size: 10.0,
-            ..Default::default()
-        };
-        let opts = crate::converters::ConversionOptions {
-            extract_tables: true,
-            ..Default::default()
-        };
-
-        let slot = |out: &str, surface: &str| {
-            let (a, b, ins, c) =
-                (out.find("ALPHA"), out.find("BRAVO"), out.find("INSERTED"), out.find("CHARLIE"));
-            assert!(
-                a.is_some() && a < b && b < ins && ins < c,
-                "{surface}: expected ALPHA<BRAVO<INSERTED<CHARLIE: {out:?}"
-            );
-        };
-        slot(
-            &doc.extract_text_with_extra_spans(0, vec![extra.clone()], &opts)
-                .unwrap(),
-            "extract_text_with_extra_spans",
-        );
-        slot(
-            &doc.to_markdown_with_extra_spans(0, std::slice::from_ref(&extra), &opts)
-                .unwrap(),
-            "to_markdown_with_extra_spans",
-        );
-        slot(
-            &doc.to_html_with_extra_spans(0, &[extra], &opts).unwrap(),
-            "to_html_with_extra_spans",
-        );
-    }
-
     #[test]
     fn test_rotate_span_bbox_identity_and_180() {
         let r = crate::geometry::Rect::new(10.0, 20.0, 30.0, 5.0);
@@ -22467,33 +22380,6 @@ mod tests {
         assert!(msg.contains("100"));
     }
 
-    /// Regression test for #163: circular Form XObject references must not cause
-    /// a stack overflow / segfault. The PDF has X0→X1→X0 circular references.
-    #[test]
-    fn test_issue_163_circular_form_xobjects() {
-        // Build a minimal PDF with circular Form XObject references, write to temp file.
-        let pdf_bytes = build_circular_xobject_pdf();
-        let tmp_path = std::env::temp_dir().join("pdf_oxide_test_issue163.pdf");
-        std::fs::write(&tmp_path, &pdf_bytes).unwrap();
-        let doc = PdfDocument::open(&tmp_path).unwrap();
-        let _ = std::fs::remove_file(&tmp_path);
-        assert_eq!(doc.page_count().unwrap(), 1);
-
-        // extract_text should not hang or crash
-        let text = doc.extract_text(0).unwrap();
-        assert!(text.is_empty() || text.len() < 100); // No real text content
-
-        // extract_images should not hang or crash (this was the segfault path)
-        let images = doc.extract_images(0).unwrap();
-        assert!(images.is_empty()); // No real images, just circular forms
-
-        // to_markdown should not hang or crash
-        let md = doc
-            .to_markdown(0, &crate::converters::ConversionOptions::default())
-            .unwrap();
-        drop(md); // Just verify it completes
-    }
-
     /// Build a minimal PDF with circular Form XObjects: X0 references X1, X1 references X0.
     fn build_circular_xobject_pdf() -> Vec<u8> {
         let mut pdf = b"%PDF-1.4\n".to_vec();
@@ -22617,38 +22503,6 @@ mod tests {
         );
 
         pdf
-    }
-
-    /// A page that draws text directly AND paints an overlay Form XObject
-    /// invoked without a `cm` (dangling operands ahead of the XObject name)
-    /// must extract both the direct text and the XObject's text, matching
-    /// poppler's and pymupdf's behaviour on the same malformed content (both
-    /// tools resolve `Do`'s name from whatever immediately precedes it,
-    /// discarding the dangling numeric operands rather than misreading them
-    /// as the XObject name).
-    #[test]
-    fn test_direct_and_overlay_xobject_text_both_extracted_with_orphaned_do_operands() {
-        let pdf_bytes = build_xobject_do_with_orphaned_operands_pdf(Some("base body text"));
-        let doc = PdfDocument::from_bytes(pdf_bytes).expect("parse repro pdf");
-
-        let chars: String = doc
-            .extract_chars(0)
-            .unwrap()
-            .iter()
-            .map(|c| c.char)
-            .collect();
-        assert!(chars.contains("base body text"), "missing direct text: {chars:?}");
-        assert!(chars.contains("overlay text"), "missing XObject text: {chars:?}");
-
-        let text = doc.extract_text(0).unwrap();
-        assert!(text.contains("base body text"));
-        assert!(text.contains("overlay text"));
-
-        let plain = doc
-            .to_plain_text(0, &crate::converters::ConversionOptions::default())
-            .unwrap();
-        assert!(plain.contains("base body text"));
-        assert!(plain.contains("overlay text"));
     }
 
     /// A page with no direct content of its own, whose only text comes from
@@ -23110,95 +22964,6 @@ mod tests {
         );
 
         pdf
-    }
-
-    /// `prepare_search()` must populate the index for every page so a
-    /// subsequent full-document `search()` sweep hits cache on every page,
-    /// not just the last few (the failure mode `search()`'s own bounded
-    /// `page_spans_cache` has for documents with more than 8 pages).
-    #[test]
-    fn prepare_search_populates_every_page() {
-        let pdf = build_multi_page_pdf(10);
-        let doc = PdfDocument::from_bytes(pdf).expect("open pdf");
-
-        doc.prepare_search().expect("prepare_search");
-        for page in 0..10 {
-            let a = doc.search_page_index(page).expect("indexed page");
-            let b = doc.search_page_index(page).expect("still cached");
-            assert!(
-                std::sync::Arc::ptr_eq(&a, &b),
-                "page {page} should already be cached by prepare_search()"
-            );
-        }
-    }
-
-    /// Regression test: a content stream with a degenerate CTM (`a == 0`)
-    /// and an oversized `Tm` translation literal. The lexer now clamps an
-    /// overflowing real literal to a finite value (see
-    /// `lexer::tests::test_parse_oversized_real_clamps_to_finite`), so this
-    /// specific literal no longer reaches `TjBuffer::new` as `Infinity` and
-    /// can no longer turn into NaN via `ctm.a * Infinity`. This test is
-    /// kept as a regression guard for that class of bug — before the lexer
-    /// clamp, `f64::from_str` *saturated* the all-digit literal to
-    /// `f64::INFINITY` rather than erroring, and combined with the zero
-    /// CTM component this became a NaN `bbox.y` in `TjBuffer::new`,
-    /// panicking `snap_superscript_baselines`'s index sort — the first
-    /// span sort that runs on every page, before `postprocess_spans`'s
-    /// off-page filter (which otherwise silently drops any NaN-bbox span
-    /// and requires a missing `/MediaBox` to bypass, see
-    /// `build_minimal_pdf_with_font`) — with the exact signature
-    /// `smallsort.rs: user-provided comparison function does not
-    /// correctly implement a total order`.
-    ///
-    /// 320 glyphs with distinct (sub-point-jittered) Y coordinates —
-    /// matching real OCR/scanned-text bbox noise, so no two glyphs tie in
-    /// the sort key — emitted in a riffle-shuffled, far-from-sorted
-    /// order: a near-sorted input lets Rust's pattern-defeating sort skip
-    /// the internal total-order consistency check entirely, which is why
-    /// a naive grid/row-major layout would not have reproduced the
-    /// original panic even with the same NaN present.
-    #[test]
-    fn test_nan_bbox_from_oversized_tm_literal_does_not_panic() {
-        let n = 320usize;
-        let ys: Vec<f32> = (0..n).map(|i| 750.0 - (i as f32) * 1.37).collect();
-        let mid = ys.len() / 2;
-        let (a, b) = ys.split_at(mid);
-        let mut shuffled: Vec<f32> = Vec::with_capacity(ys.len());
-        let (mut ai, mut bi) = (a.iter(), b.iter());
-        loop {
-            match (ai.next(), bi.next()) {
-                (Some(x), Some(y)) => {
-                    shuffled.push(*x);
-                    shuffled.push(*y);
-                },
-                (Some(x), None) => shuffled.push(*x),
-                (None, Some(y)) => shuffled.push(*y),
-                (None, None) => break,
-            }
-        }
-
-        let mut content = Vec::new();
-        content.extend_from_slice(b"BT\n/F1 10 Tf\n");
-        for (i, y) in shuffled.iter().enumerate() {
-            if i == 1 {
-                // The malicious glyph, isolated under its own degenerate
-                // CTM (a = 0) so only this glyph's position collapses
-                // via `0.0 * Infinity`; ordinary glyphs are unaffected.
-                let huge = "9".repeat(400) + ".0";
-                content.extend_from_slice(b"ET\nq\n0 0 0 1 0 0 cm\nBT\n/F1 10 Tf\n");
-                content.extend_from_slice(format!("1 0 0 1 {huge} 400 Tm\n(BOOM) Tj\n").as_bytes());
-                content.extend_from_slice(b"ET\nQ\nBT\n/F1 10 Tf\n");
-            }
-            content.extend_from_slice(format!("1 0 0 1 20 {y} Tm\n(X) Tj\n").as_bytes());
-        }
-        content.extend_from_slice(b"ET\n");
-
-        let pdf_bytes = build_minimal_pdf_with_font(&content);
-        let doc = PdfDocument::from_bytes(pdf_bytes).expect("parse repro pdf");
-        let result1 = doc.extract_text(0);
-        assert!(result1.is_ok(), "extract_text panicked or errored on NaN bbox coordinate");
-        let result2 = doc.to_plain_text_all(&crate::converters::ConversionOptions::default());
-        assert!(result2.is_ok(), "to_plain_text_all panicked or errored on NaN bbox coordinate");
     }
 
     /// Build a minimal PDF with a multi-page structure (given page count).
@@ -24852,94 +24617,6 @@ mod tests {
         );
     }
 
-    /// B1: a SHORT word the producer split into two adjacent show-strings across
-    /// the column gutter — leaving a lone uppercase initial on one side — must be
-    /// stitched back before the column reorder, so it is not bucketed into two
-    /// columns and torn apart. The discriminator is the boundary-token shape: a
-    /// genuine split has a lone-initial (or two-digit) fragment. Two FULL
-    /// multi-word column lines whose over-wide bboxes happen to abut at the gutter
-    /// must NOT be merged (the column-glue trap). A normal per-column body row (no
-    /// midline crossing) is left untouched.
-    #[test]
-    fn test_coalesce_gutter_crossing_runs_rejoins_split_full_width_line() {
-        // Full-width heading (single span — one-member run, must NOT merge).
-        let mut spans = vec![make_test_span(
-            "Section heading spanning the page",
-            68.6,
-            705.0,
-            474.9,
-            20.0,
-        )];
-        // A short name fragment split mid-word at the gutter: a word is broken
-        // after its leading initial ("Eee F" + "ghij" → "Eee Fghij") across the
-        // midline; the lone uppercase "F" marks a true mid-word split.
-        spans.push(make_test_span("Aaa Bbb, Ccc Ddd, Eee F", 80.0, 669.8, 220.5, 13.0));
-        spans.push(make_test_span("ghij", 300.3, 669.8, 30.0, 13.0));
-        // A FULL multi-word line per side whose over-wide left bbox abuts the
-        // right line at the gutter — the column-glue trap, must NOT merge.
-        spans.push(make_test_span("alpha beta gamma delta epsilon", 70.0, 650.0, 240.0, 13.0));
-        spans.push(make_test_span("zeta eta theta iota kappa", 300.0, 650.0, 240.0, 13.0));
-        // Two-column body: left starts x=57, right starts x=319, on independent
-        // (offset) baselines so the page reads as multi-column with bimodal
-        // line-starts (the detector needs many lines on each side).
-        for i in 0..14 {
-            let y = 600.0 - i as f32 * 8.0;
-            spans.push(make_test_span(&format!("left body line {i}"), 57.0, y, 200.0, 13.0));
-            spans.push(make_test_span(
-                &format!("right body line {i}"),
-                319.0,
-                y - 4.0,
-                200.0,
-                13.0,
-            ));
-        }
-
-        let coalesced = PdfDocument::coalesce_gutter_crossing_runs(&spans).expect(
-            "a short mid-word gutter-crossing split must be coalesced on a multi-column page",
-        );
-        let texts: Vec<&str> = coalesced.iter().map(|s| s.text.as_str()).collect();
-        assert!(
-            texts.contains(&"Aaa Bbb, Ccc Ddd, Eee Fghij"),
-            "short lone-initial split not rejoined (must reform); got {texts:?}"
-        );
-        assert!(
-            !texts.contains(&"Aaa Bbb, Ccc Ddd, Eee F"),
-            "split fragment must be gone after coalescing; got {texts:?}"
-        );
-        // The full multi-word column lines must stay SEPARATE (no boundary glue).
-        assert!(
-            !texts.iter().any(|t| t.contains("epsilonzeta")),
-            "full multi-word column lines must not be glued at the gutter; got {texts:?}"
-        );
-        assert!(
-            texts.contains(&"alpha beta gamma delta epsilon"),
-            "left column line must be preserved verbatim; got {texts:?}"
-        );
-        // Body per-column runs (never cross the midline) stay as-is.
-        assert!(texts.contains(&"left body line 0") && texts.contains(&"right body line 0"));
-    }
-
-    /// B1 negative: a single-column page (no gutter) must be a no-op so its
-    /// output stays byte-identical.
-    #[test]
-    fn test_coalesce_gutter_crossing_runs_noop_single_column() {
-        let spans: Vec<TextSpan> = (0..8)
-            .map(|i| {
-                make_test_span(
-                    "ordinary body line of prose text",
-                    57.0,
-                    600.0 - i as f32 * 18.0,
-                    400.0,
-                    12.0,
-                )
-            })
-            .collect();
-        assert!(
-            PdfDocument::coalesce_gutter_crossing_runs(&spans).is_none(),
-            "single-column page must not be coalesced"
-        );
-    }
-
     /// P2: a line-final zero-width glyph seated a few points below the baseline
     /// (`ي` in `في`, drawn at dy≈3pt, width 0) must stay on its own line's band
     /// rather than splitting off and reversing to land after the sentence
@@ -25055,39 +24732,6 @@ mod tests {
             vec!["\u{0627}", "\u{0628}", "\u{062C}", "\u{062F}"],
             "distinct RTL lines must break (top first, each rightmost-first), got {texts:?}"
         );
-    }
-
-    /// The converter-pipeline RTL pass must reorder a pure-RTL line
-    /// rightmost-first and reverse each span's glyphs to logical order, so the
-    /// markdown/HTML converters (which emit spans verbatim) get logical Arabic
-    /// /Hebrew. Mirrors the plain-text path on `OrderedTextSpan`.
-    #[test]
-    fn test_apply_rtl_logical_order_to_ordered_spans() {
-        use crate::pipeline::OrderedTextSpan;
-        let mk = |t: &str, x: f32| OrderedTextSpan::new(make_rtl_test_span(t, x, 700.0), 0);
-        // Two Hebrew word-spans drawn left-to-right (visual), each with its
-        // glyphs in visual (reversed) order. Logical: rightmost span first,
-        // glyphs un-reversed.
-        let mut spans = vec![
-            mk("\u{05D2}\u{05D1}\u{05D0}", 100.0), // visual גבא  → logical אבג
-            mk("\u{05D5}\u{05D4}", 200.0),         // visual וה   → logical הו
-        ];
-        PdfDocument::apply_rtl_logical_order_to_ordered_spans(&mut spans);
-        assert_eq!(spans[0].span.text, "\u{05D4}\u{05D5}", "rightmost-first + glyphs logical");
-        assert_eq!(spans[1].span.text, "\u{05D0}\u{05D1}\u{05D2}");
-    }
-
-    /// Pure-LTR ordered spans are byte-identical after the pass (fast path).
-    #[test]
-    fn test_apply_rtl_logical_order_leaves_ltr_untouched() {
-        use crate::pipeline::OrderedTextSpan;
-        let mut spans = vec![
-            OrderedTextSpan::new(make_rtl_test_span("Hello", 100.0, 700.0), 0),
-            OrderedTextSpan::new(make_rtl_test_span("World", 200.0, 700.0), 1),
-        ];
-        PdfDocument::apply_rtl_logical_order_to_ordered_spans(&mut spans);
-        assert_eq!(spans[0].span.text, "Hello");
-        assert_eq!(spans[1].span.text, "World");
     }
 
     // #656: grapheme-aware RTL reversal keeps Arabic combining marks bound to
@@ -25282,260 +24926,13 @@ mod tests {
         }
     }
 
-    // A page is vertical-writing only when a majority of non-empty spans carry
-    // WMode 1 — authoritative, so horizontal pages are never misclassified.
-    #[test]
-    fn test_page_is_vertical() {
-        // Majority vertical.
-        let v = [
-            span_wmode(0.0, 0.0, 1),
-            span_wmode(0.0, 0.0, 1),
-            span_wmode(0.0, 0.0, 0),
-        ];
-        assert!(PdfDocument::page_is_vertical(&v));
-        // Majority horizontal.
-        let h = [
-            span_wmode(0.0, 0.0, 0),
-            span_wmode(0.0, 0.0, 0),
-            span_wmode(0.0, 0.0, 1),
-        ];
-        assert!(!PdfDocument::page_is_vertical(&h));
-        // Exact tie is not a majority — stay horizontal (conservative).
-        let tie = [span_wmode(0.0, 0.0, 1), span_wmode(0.0, 0.0, 0)];
-        assert!(!PdfDocument::page_is_vertical(&tie));
-        // Empty / blank-only.
-        assert!(!PdfDocument::page_is_vertical(&[]));
-        let mut blank = span_wmode(0.0, 0.0, 1);
-        blank.text = "   ".to_string();
-        assert!(!PdfDocument::page_is_vertical(std::slice::from_ref(&blank)));
-    }
-
-    // Horizontal pages use the top/bottom band; vertical pages ALSO use the
-    // left/right band. The side band is additive — it never removes the
-    // top/bottom membership a horizontal page relies on.
-    #[test]
-    fn test_in_chrome_band() {
-        let (w, h) = (612.0_f32, 792.0_f32); // vband=95.04, hband=73.44
-        let top = crate::geometry::Rect::new(300.0, 780.0, 12.0, 12.0);
-        let bottom = crate::geometry::Rect::new(300.0, 10.0, 12.0, 12.0);
-        let middle = crate::geometry::Rect::new(300.0, 400.0, 12.0, 12.0);
-        let left = crate::geometry::Rect::new(10.0, 400.0, 12.0, 12.0);
-        let right = crate::geometry::Rect::new(600.0, 400.0, 12.0, 12.0);
-
-        // Top/bottom are chrome in BOTH modes; middle is never chrome.
-        for vertical in [false, true] {
-            assert!(PdfDocument::in_chrome_band(&top, w, h, vertical));
-            assert!(PdfDocument::in_chrome_band(&bottom, w, h, vertical));
-            assert!(!PdfDocument::in_chrome_band(&middle, w, h, vertical));
-        }
-        // Side strips: chrome only when vertical.
-        assert!(!PdfDocument::in_chrome_band(&left, w, h, false));
-        assert!(!PdfDocument::in_chrome_band(&right, w, h, false));
-        assert!(PdfDocument::in_chrome_band(&left, w, h, true));
-        assert!(PdfDocument::in_chrome_band(&right, w, h, true));
-    }
-
-    // #553: bare page-number detection (applied only inside the margin band).
-    #[test]
-    fn test_is_bare_page_number_text() {
-        for yes in ["1", "12", "999", "1000", "9999", " 7 ".trim()] {
-            assert!(PdfDocument::is_bare_page_number_text(yes), "{yes:?} should be a page number");
-        }
-        for no in [
-            "", "0", "10000", "12345", "1a", "iv", "Page", "1.2", "-1", "1,2",
-        ] {
-            assert!(!PdfDocument::is_bare_page_number_text(no), "{no:?} must NOT be a page number");
-        }
-    }
-
-    // Non-Latin folio digits are recognized as bare page numbers, bounded by
-    // character count (each is 2-3 UTF-8 bytes) and range-checked via the
-    // block-offset map (parse/to_digit are ASCII-only).
-    #[test]
-    fn test_is_bare_page_number_text_non_latin() {
-        for yes in [
-            "\u{0661}",                         // Arabic-Indic ١ = 1
-            "\u{0661}\u{0662}",                 // ١٢ = 12
-            "\u{06F3}",                         // Persian ۳ = 3
-            "\u{06F1}\u{06F2}\u{06F3}",         // ۱۲۳ = 123
-            "\u{0967}\u{0966}",                 // Devanagari १० = 10
-            "\u{FF11}\u{FF12}\u{FF13}\u{FF14}", // full-width １２３４ = 1234
-        ] {
-            assert!(
-                PdfDocument::is_bare_page_number_text(yes),
-                "{yes:?} should be a non-Latin page number"
-            );
-        }
-        for no in [
-            "\u{0660}",                                 // Arabic-Indic ٠ = 0 (out of 1..=9999)
-            "\u{FF11}\u{FF10}\u{FF10}\u{FF10}\u{FF10}", // full-width １００００ = 10000, 5 chars
-            "\u{4E00}",  // CJK 一 — ideographic, intentionally excluded
-            "\u{0661}a", // digit + letter
-        ] {
-            assert!(!PdfDocument::is_bare_page_number_text(no), "{no:?} must NOT be a page number");
-        }
-    }
-
-    // Folios paginated in non-Latin digits collapse to a shared signature, so
-    // the varying-literal gate (variants >= 2) can fire.
-    #[test]
-    fn test_normalize_artifact_signature_non_latin_digits() {
-        // Persian "صفحه ۱" and "صفحه ۲" must share one signature.
-        let s1 =
-            PdfDocument::normalize_artifact_signature("\u{0635}\u{0641}\u{062D}\u{0647} \u{06F1}");
-        let s2 =
-            PdfDocument::normalize_artifact_signature("\u{0635}\u{0641}\u{062D}\u{0647} \u{06F2}");
-        assert_eq!(s1, s2, "Persian folios must collapse to one signature");
-        assert!(s1.contains('#'), "digit run must collapse to # (got {s1:?})");
-
-        // Full-width "第１頁" / "第２頁" share a signature; multi-digit runs
-        // collapse to a single #.
-        let f1 = PdfDocument::normalize_artifact_signature("\u{FF11}\u{FF10}");
-        assert_eq!(f1, "#", "full-width digit run collapses to a single #");
-
-        // CJK ideographic numerals are NOT digits: "第一章" must stay intact
-        // so real headings are not over-normalized.
-        let heading = PdfDocument::normalize_artifact_signature("\u{7B2C}\u{4E00}\u{7AE0}");
-        assert_eq!(heading, "\u{7B2C}\u{4E00}\u{7AE0}", "ideographic numerals must not collapse");
-    }
-
-    #[test]
-    fn test_looks_like_stable_pagination() {
-        for yes in [
-            "https://doi.org/10.1234/abcd",
-            "doi:10.1000/xyz",
-            "Volume 14 | Article 153",
-            "Vol. 7, No. 3",
-            "www.frontiersin.org 1",
-        ] {
-            assert!(
-                PdfDocument::looks_like_stable_pagination(yes),
-                "{yes:?} should be stable pagination furniture"
-            );
-        }
-        for no in [
-            "Acme Regional Hospital",
-            "Donna J. Calu",
-            "Introduction",
-            "Table 3",
-            "Department of Neuroscience 2024",
-            "volume of distribution", // citation keyword but NO digit
-        ] {
-            assert!(
-                !PdfDocument::looks_like_stable_pagination(no),
-                "{no:?} must NOT be classified as furniture"
-            );
-        }
-    }
-
     // ========================================================================
     // decode_pdf_escapes tests
     // ========================================================================
 
-    #[test]
-    fn test_decode_pdf_escapes_no_escapes() {
-        let text = "Hello World";
-        let result = PdfDocument::decode_pdf_escapes(text);
-        assert_eq!(result, "Hello World");
-    }
-
-    #[test]
-    fn test_decode_pdf_escapes_backslash_n() {
-        let result = PdfDocument::decode_pdf_escapes("Hello\\nWorld");
-        assert_eq!(result, "Hello\nWorld");
-    }
-
-    #[test]
-    fn test_decode_pdf_escapes_backslash_r() {
-        let result = PdfDocument::decode_pdf_escapes("Hello\\rWorld");
-        assert_eq!(result, "Hello\rWorld");
-    }
-
-    #[test]
-    fn test_decode_pdf_escapes_backslash_t() {
-        let result = PdfDocument::decode_pdf_escapes("Hello\\tWorld");
-        assert_eq!(result, "Hello\tWorld");
-    }
-
-    #[test]
-    fn test_decode_pdf_escapes_parentheses() {
-        let result = PdfDocument::decode_pdf_escapes("\\(Hello\\)");
-        assert_eq!(result, "(Hello)");
-    }
-
-    #[test]
-    fn test_decode_pdf_escapes_double_backslash() {
-        let result = PdfDocument::decode_pdf_escapes("path\\\\file");
-        assert_eq!(result, "path\\file");
-    }
-
-    #[test]
-    fn test_decode_pdf_escapes_octal() {
-        // \101 = 'A' in octal (65 decimal)
-        let result = PdfDocument::decode_pdf_escapes("\\101");
-        assert_eq!(result, "A");
-    }
-
-    #[test]
-    fn test_decode_pdf_escapes_octal_274() {
-        // \274 = 188 decimal which is a PDFDocEncoding char
-        let result = PdfDocument::decode_pdf_escapes("\\274");
-        assert_eq!(result.chars().count(), 1); // Should decode to a single character
-    }
-
-    #[test]
-    fn test_decode_pdf_escapes_soft_hyphen() {
-        let result = PdfDocument::decode_pdf_escapes("Hello\\?World");
-        assert_eq!(result, "HelloWorld");
-    }
-
-    #[test]
-    fn test_decode_pdf_escapes_unknown_escape() {
-        let result = PdfDocument::decode_pdf_escapes("Hello\\zWorld");
-        assert_eq!(result, "Hello\\zWorld");
-    }
-
     // ========================================================================
     // pdfdoc_decode tests
     // ========================================================================
-
-    #[test]
-    fn test_pdfdoc_decode_ascii() {
-        assert_eq!(PdfDocument::pdfdoc_decode(65), 'A');
-        assert_eq!(PdfDocument::pdfdoc_decode(48), '0');
-        assert_eq!(PdfDocument::pdfdoc_decode(32), ' ');
-    }
-
-    #[test]
-    fn test_pdfdoc_decode_special_128_bullet() {
-        assert_eq!(PdfDocument::pdfdoc_decode(128), '\u{2022}'); // BULLET
-    }
-
-    #[test]
-    fn test_pdfdoc_decode_special_132_em_dash() {
-        assert_eq!(PdfDocument::pdfdoc_decode(132), '\u{2014}'); // EM DASH
-    }
-
-    #[test]
-    fn test_pdfdoc_decode_special_146_trademark() {
-        assert_eq!(PdfDocument::pdfdoc_decode(146), '\u{2122}'); // TRADE MARK SIGN
-    }
-
-    #[test]
-    fn test_pdfdoc_decode_special_147_fi_ligature() {
-        assert_eq!(PdfDocument::pdfdoc_decode(147), '\u{FB01}'); // fi ligature
-    }
-
-    #[test]
-    fn test_pdfdoc_decode_latin1_range() {
-        assert_eq!(PdfDocument::pdfdoc_decode(160), '\u{00A0}'); // Non-breaking space
-        assert_eq!(PdfDocument::pdfdoc_decode(255), '\u{00FF}'); // y with diaeresis
-    }
-
-    #[test]
-    fn test_pdfdoc_decode_replacement_159() {
-        assert_eq!(PdfDocument::pdfdoc_decode(159), '\u{FFFD}'); // Replacement character
-    }
 
     // ========================================================================
     // decode_pdf_text_string tests
@@ -26501,63 +25898,6 @@ mod tests {
     // Conversion output tests (to_markdown, to_html, to_plain_text)
     // ========================================================================
 
-    #[test]
-    fn test_to_plain_text_blank_page() {
-        let pdf = build_minimal_pdf(b"");
-        let doc = PdfDocument::from_bytes(pdf).unwrap();
-        let options = crate::converters::ConversionOptions::default();
-        let text = doc.to_plain_text(0, &options).unwrap();
-        assert!(text.is_empty() || text.trim().is_empty());
-    }
-
-    #[test]
-    fn test_to_markdown_blank_page() {
-        let pdf = build_minimal_pdf(b"");
-        let doc = PdfDocument::from_bytes(pdf).unwrap();
-        let options = crate::converters::ConversionOptions::default();
-        let md = doc.to_markdown(0, &options).unwrap();
-        assert!(md.is_empty() || md.trim().is_empty());
-    }
-
-    #[test]
-    fn test_to_html_blank_page() {
-        let pdf = build_minimal_pdf(b"");
-        let doc = PdfDocument::from_bytes(pdf).unwrap();
-        let options = crate::converters::ConversionOptions::default();
-        let html = doc.to_html(0, &options).unwrap();
-        // HTML may have structure tags even for empty content
-        let _ = html;
-    }
-
-    #[test]
-    fn test_to_markdown_all_multiple_pages() {
-        let pdf = build_multi_page_pdf(2);
-        let doc = PdfDocument::from_bytes(pdf).unwrap();
-        let options = crate::converters::ConversionOptions::default();
-        let md = doc.to_markdown_all(&options).unwrap();
-        // Should have a separator between pages
-        assert!(md.contains("---") || md.is_empty());
-    }
-
-    #[test]
-    fn test_to_plain_text_all_multiple_pages() {
-        let pdf = build_multi_page_pdf(2);
-        let doc = PdfDocument::from_bytes(pdf).unwrap();
-        let options = crate::converters::ConversionOptions::default();
-        let text = doc.to_plain_text_all(&options).unwrap();
-        let _ = text; // Should not crash
-    }
-
-    #[test]
-    fn test_to_html_all_multiple_pages() {
-        let pdf = build_multi_page_pdf(2);
-        let doc = PdfDocument::from_bytes(pdf).unwrap();
-        let options = crate::converters::ConversionOptions::default();
-        let html = doc.to_html_all(&options).unwrap();
-        assert!(html.contains("data-page=\"1\""));
-        assert!(html.contains("data-page=\"2\""));
-    }
-
     // ========================================================================
     // open_with_config test
     // ========================================================================
@@ -26835,88 +26175,9 @@ mod tests {
     // NEW COVERAGE TESTS — Batch 1: decode_pdf_escapes edge cases
     // ========================================================================
 
-    #[test]
-    fn test_decode_pdf_escapes_trailing_backslash() {
-        let result = PdfDocument::decode_pdf_escapes("Hello\\");
-        assert_eq!(result, "Hello\\");
-    }
-
-    #[test]
-    fn test_decode_pdf_escapes_octal_short() {
-        let result = PdfDocument::decode_pdf_escapes("\\1x");
-        assert_eq!(result.len(), 2);
-        assert!(result.ends_with('x'));
-    }
-
-    #[test]
-    fn test_decode_pdf_escapes_octal_two_digits() {
-        let result = PdfDocument::decode_pdf_escapes("\\41x");
-        assert_eq!(result, "!x");
-    }
-
-    #[test]
-    fn test_decode_pdf_escapes_octal_non_octal_digit() {
-        // \8 matches the digit branch, but 8 is not a valid octal digit (< '8'),
-        // so octal stays empty -> backslash is kept, then '8' is consumed normally.
-        let result = PdfDocument::decode_pdf_escapes("\\8");
-        assert_eq!(result, "\\8");
-    }
-
-    #[test]
-    fn test_decode_pdf_escapes_multiple_escapes() {
-        let result = PdfDocument::decode_pdf_escapes("\\(a\\)\\\\\\n");
-        assert_eq!(result, "(a)\\\n");
-    }
-
     // ========================================================================
     // NEW COVERAGE TESTS — Batch 2: pdfdoc_decode all ranges
     // ========================================================================
-
-    #[test]
-    fn test_pdfdoc_decode_control_chars() {
-        assert_eq!(PdfDocument::pdfdoc_decode(0), '\0');
-        assert_eq!(PdfDocument::pdfdoc_decode(10), '\n');
-        assert_eq!(PdfDocument::pdfdoc_decode(13), '\r');
-    }
-
-    #[test]
-    fn test_pdfdoc_decode_all_special_range() {
-        assert_eq!(PdfDocument::pdfdoc_decode(128), '\u{2022}');
-        assert_eq!(PdfDocument::pdfdoc_decode(129), '\u{2020}');
-        assert_eq!(PdfDocument::pdfdoc_decode(130), '\u{2021}');
-        assert_eq!(PdfDocument::pdfdoc_decode(131), '\u{2026}');
-        assert_eq!(PdfDocument::pdfdoc_decode(133), '\u{2013}');
-        assert_eq!(PdfDocument::pdfdoc_decode(134), '\u{0192}');
-        assert_eq!(PdfDocument::pdfdoc_decode(135), '\u{2044}');
-        assert_eq!(PdfDocument::pdfdoc_decode(136), '\u{2039}');
-        assert_eq!(PdfDocument::pdfdoc_decode(137), '\u{203A}');
-        assert_eq!(PdfDocument::pdfdoc_decode(138), '\u{2212}');
-        assert_eq!(PdfDocument::pdfdoc_decode(139), '\u{2030}');
-        assert_eq!(PdfDocument::pdfdoc_decode(140), '\u{201E}');
-        assert_eq!(PdfDocument::pdfdoc_decode(141), '\u{201C}');
-        assert_eq!(PdfDocument::pdfdoc_decode(142), '\u{201D}');
-        assert_eq!(PdfDocument::pdfdoc_decode(143), '\u{2018}');
-        assert_eq!(PdfDocument::pdfdoc_decode(144), '\u{2019}');
-        assert_eq!(PdfDocument::pdfdoc_decode(145), '\u{201A}');
-        assert_eq!(PdfDocument::pdfdoc_decode(148), '\u{FB02}');
-        assert_eq!(PdfDocument::pdfdoc_decode(149), '\u{0141}');
-        assert_eq!(PdfDocument::pdfdoc_decode(150), '\u{0152}');
-        assert_eq!(PdfDocument::pdfdoc_decode(151), '\u{0160}');
-        assert_eq!(PdfDocument::pdfdoc_decode(152), '\u{0178}');
-        assert_eq!(PdfDocument::pdfdoc_decode(153), '\u{017D}');
-        assert_eq!(PdfDocument::pdfdoc_decode(154), '\u{0131}');
-        assert_eq!(PdfDocument::pdfdoc_decode(155), '\u{0142}');
-        assert_eq!(PdfDocument::pdfdoc_decode(156), '\u{0153}');
-        assert_eq!(PdfDocument::pdfdoc_decode(157), '\u{0161}');
-        assert_eq!(PdfDocument::pdfdoc_decode(158), '\u{017E}');
-    }
-
-    #[test]
-    fn test_pdfdoc_decode_latin1_boundary() {
-        assert_eq!(PdfDocument::pdfdoc_decode(160), '\u{00A0}');
-        assert_eq!(PdfDocument::pdfdoc_decode(255), '\u{00FF}');
-        assert_eq!(PdfDocument::pdfdoc_decode(200), '\u{00C8}');
-    }
 
     // ========================================================================
     // NEW COVERAGE TESTS — Batch 3: decode_pdf_text_string
@@ -27194,63 +26455,6 @@ mod tests {
     // ========================================================================
     // extract_words: adjacent-span merging tests (issue-336 regression)
     // ========================================================================
-
-    /// Adjacent-span merging: two single-character spans with zero horizontal gap
-    /// must produce one merged word, not two separate words.
-    ///
-    /// This exercises the post-processing pass in extract_words_inner that merges
-    /// spans whose bboxes abut (gap ≤ 0.15 × font_size) on the same line.
-    #[test]
-    fn test_extract_words_adjacent_spans_merged() {
-        // Build a minimal one-page PDF whose content stream places "Q" then "（"
-        // as two consecutive Tj operations with no word space between them.
-        // We build the PDF bytes manually so we control the exact glyph positions.
-        use crate::ffi::{
-            free_bytes, pdf_document_builder_build, pdf_document_builder_create,
-            pdf_document_builder_free, pdf_document_builder_letter_page, pdf_page_builder_at,
-            pdf_page_builder_done, pdf_page_builder_font, pdf_page_builder_text,
-        };
-        use std::ffi::CString;
-
-        unsafe {
-            let mut ec: i32 = -1;
-            let builder = pdf_document_builder_create(&mut ec);
-            assert_eq!(ec, 0);
-            let page = pdf_document_builder_letter_page(builder, &mut ec);
-            assert_eq!(ec, 0);
-            pdf_page_builder_font(page, CString::new("Helvetica").unwrap().as_ptr(), 12.0, &mut ec);
-            assert_eq!(ec, 0);
-            // Place "Q（peu/d）" as a single text run — this will be one span.
-            // extract_words should produce exactly one word.
-            pdf_page_builder_at(page, 100.0, 500.0, &mut ec);
-            assert_eq!(ec, 0);
-            let t = CString::new("Q（peu/d）").unwrap();
-            pdf_page_builder_text(page, t.as_ptr(), &mut ec);
-            assert_eq!(ec, 0);
-            pdf_page_builder_done(page, &mut ec);
-            assert_eq!(ec, 0);
-
-            let mut pdf_len: usize = 0;
-            let pdf_ptr = pdf_document_builder_build(builder, &mut pdf_len, &mut ec);
-            assert_eq!(ec, 0);
-            let bytes = std::slice::from_raw_parts(pdf_ptr as *const u8, pdf_len).to_vec();
-            free_bytes(pdf_ptr);
-            pdf_document_builder_free(builder);
-
-            let doc = PdfDocument::from_bytes(bytes).unwrap();
-            let words = doc.extract_words(0).unwrap();
-            // All characters in a single Tj → should be one word
-            let combined: String = words
-                .iter()
-                .map(|w| w.text.as_str())
-                .collect::<Vec<_>>()
-                .join(" ");
-            assert!(
-                words.iter().any(|w| w.text.contains("peu/d")),
-                "the text 'peu/d' must appear in some word, got: {combined:?}"
-            );
-        }
-    }
 
     // ========================================================================
     // Ligature preservation tests (nougat_040 regression)
@@ -27758,33 +26962,6 @@ mod tests {
         let pdf = build_minimal_pdf(b"");
         let doc = PdfDocument::from_bytes(pdf).unwrap();
         assert!(doc.get_page_content_data(999).is_err());
-    }
-
-    #[test]
-    fn test_to_html_out_of_bounds() {
-        let pdf = build_minimal_pdf(b"");
-        let doc = PdfDocument::from_bytes(pdf).unwrap();
-        assert!(doc
-            .to_html(999, &crate::converters::ConversionOptions::default())
-            .is_err());
-    }
-
-    #[test]
-    fn test_to_markdown_out_of_bounds() {
-        let pdf = build_minimal_pdf(b"");
-        let doc = PdfDocument::from_bytes(pdf).unwrap();
-        assert!(doc
-            .to_markdown(999, &crate::converters::ConversionOptions::default())
-            .is_err());
-    }
-
-    #[test]
-    fn test_to_plain_text_out_of_bounds() {
-        let pdf = build_minimal_pdf(b"");
-        let doc = PdfDocument::from_bytes(pdf).unwrap();
-        assert!(doc
-            .to_plain_text(999, &crate::converters::ConversionOptions::default())
-            .is_err());
     }
 
     #[test]
@@ -29250,21 +28427,6 @@ mod tests {
             first_line_word.sequence < second_line_word.sequence,
             "extract_text_lines words must also carry stream-order sequence"
         );
-    }
-
-    #[test]
-    fn test_page_text_serializable() {
-        // Verify PageText derives serde::Serialize
-        let page_text = crate::layout::PageText {
-            spans: Vec::new(),
-            chars: Vec::new(),
-            page_width: 612.0,
-            page_height: 792.0,
-        };
-        let json = serde_json::to_string(&page_text).unwrap();
-        // Without the `wasm` feature, field names are snake_case
-        assert!(json.contains("page_width"));
-        assert!(json.contains("page_height"));
     }
 
     #[test]

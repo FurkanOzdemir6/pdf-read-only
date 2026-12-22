@@ -34,8 +34,6 @@
 //! # }
 //! ```
 
-pub mod html;
-pub mod markdown;
 pub mod text_post_processor;
 pub mod whitespace;
 

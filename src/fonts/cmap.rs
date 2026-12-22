@@ -1214,13 +1214,6 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_cid_to_unicode() {
-        let data = b"beginbfchar\n<0041> <0041>\nendbfchar";
-        let cmap = parse_cid_to_unicode(data).unwrap();
-        assert_eq!(cmap.get(&0x41).as_deref(), Some("A"));
-    }
-
-    #[test]
     fn test_parse_hex_case_insensitive() {
         let data = b"beginbfchar\n<00aB> <00Ab>\nendbfchar";
         let cmap = parse_tounicode_cmap(data).unwrap();

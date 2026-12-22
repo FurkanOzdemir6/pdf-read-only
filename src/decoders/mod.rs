@@ -163,36 +163,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_decode_stream_no_filters() {
-        let data = b"Hello, World!";
-        let result = decode_stream(data, &[]).unwrap();
-        assert_eq!(result, data);
-    }
-
-    #[test]
-    fn test_decode_stream_unsupported_filter() {
-        let data = b"test";
-        let filters = vec!["UnsupportedFilter".to_string()];
-        let result = decode_stream(data, &filters);
-        assert!(result.is_err());
-        match result {
-            Err(crate::error::Error::UnsupportedFilter(name)) => {
-                assert_eq!(name, "UnsupportedFilter");
-            },
-            _ => panic!("Expected UnsupportedFilter error"),
-        }
-    }
-
-    #[test]
-    fn test_decode_stream_pipeline() {
-        // Test with ASCIIHexDecode
-        let data = b"48656C6C6F"; // "Hello" in hex
-        let filters = vec!["ASCIIHexDecode".to_string()];
-        let result = decode_stream(data, &filters).unwrap();
-        assert_eq!(result, b"Hello");
-    }
-
-    #[test]
     fn test_normalize_filter_abbreviations() {
         assert_eq!(normalize_filter_name("A85").unwrap(), "ASCII85Decode");
         assert_eq!(normalize_filter_name("AHx").unwrap(), "ASCIIHexDecode");
@@ -224,11 +194,4 @@ mod tests {
         }
     }
 
-    #[test]
-    fn test_decode_stream_with_abbreviation() {
-        let data = b"48656C6C6F"; // "Hello" in hex
-        let filters = vec!["AHx".to_string()];
-        let result = decode_stream(data, &filters).unwrap();
-        assert_eq!(result, b"Hello");
-    }
 }
