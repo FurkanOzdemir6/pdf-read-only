@@ -17,6 +17,8 @@ mod ascii85;
 mod ascii_hex;
 mod brotli;
 pub(crate) mod ccitt;
+#[cfg(feature = "rendering")]
+pub(crate) mod ccitt_image;
 mod dct;
 mod flate;
 mod jbig2;

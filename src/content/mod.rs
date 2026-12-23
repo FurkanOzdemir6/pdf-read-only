@@ -9,7 +9,9 @@ pub mod graphics_state;
 pub mod operators;
 pub mod parser;
 
-pub use graphics_state::{  Matrix};
+pub use graphics_state::Matrix;
+#[cfg(feature = "rendering")]
+pub use graphics_state::GraphicsState;
 pub use operators::{Operator, TextElement};
 pub use parser::parse_and_execute_text_only;
 pub use parser::parse_content_stream;

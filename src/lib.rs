@@ -171,6 +171,10 @@ mod xref_reconstruction;
 
 // Stream decoders
 mod decoders;
+#[cfg(feature = "rendering")]
+mod functions;
+#[cfg(feature = "rendering")]
+mod rendering;
 
 
 // Colour management (ICC profile handling)

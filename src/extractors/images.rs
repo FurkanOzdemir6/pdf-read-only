@@ -6,6 +6,10 @@
 //!
 //! Phase 5
 
+#[cfg(feature = "rendering")]
+use std::cmp::min;
+#[cfg(feature = "rendering")]
+use crate::extractors::ccitt_bilevel;
 use crate::error::{Error, Result};
 use crate::geometry::Rect;
 use crate::object::ObjectRef;
@@ -73,6 +77,151 @@ pub struct PdfImage {
 }
 
 impl PdfImage {
+    /// Build the source→sRGB transform from this image's embedded ICC
+    /// profile (if any). Returns `None` when the image uses purely
+    /// device-dependent colour, or when no profile was resolved at
+    /// extraction time.
+    ///
+    /// The resulting transform is component-agnostic: callers pick the
+    /// matching `Transform::convert_{cmyk,rgb,gray}_*` method based on
+    /// the source pixel format. Used by the `decode_cmyk_jpeg_to_rgb_…`,
+    /// `cmyk_to_rgb_with_transform`, and `save_raw_as_*` paths.
+    #[cfg(feature = "rendering")]
+    fn build_icc_transform(&self) -> Option<crate::color::Transform> {
+        self.icc_profile
+            .as_ref()
+            .map(|p| crate::color::Transform::new_srgb_target(p.clone(), self.rendering_intent))
+    }
+
+    /// Convert this PDF image to a `DynamicImage`.
+    #[cfg(feature = "rendering")]
+    pub fn to_dynamic_image(&self) -> Result<image::DynamicImage> {
+        match &self.data {
+            ImageData::Jpeg(jpeg_data) => {
+                if self.color_space.components() == 4 {
+                    // 4-component (DeviceCMYK / ICCBased N=4) JPEGs must go
+                    // through the Adobe-aware CMYK path. image::load_from_memory
+                    // routes them through zune-jpeg's own CMYK->RGB, which does
+                    // not honor the APP14 inversion and yields near-black output
+                    // (see decode_cmyk_jpeg_to_rgb_with_profile).
+                    let transform = self.build_icc_transform();
+                    let rgb = decode_cmyk_jpeg_to_rgb_with_profile(jpeg_data, transform.as_ref())?;
+                    return image::ImageBuffer::<image::Rgb<u8>, Vec<u8>>::from_raw(
+                        self.width,
+                        self.height,
+                        rgb,
+                    )
+                    .ok_or_else(|| Error::Decode("Invalid CMYK image dimensions".to_string()))
+                    .map(image::DynamicImage::ImageRgb8);
+                }
+                log::debug!(
+                    "Decoding JPEG data ({} bytes), starts with: {:02X?}",
+                    jpeg_data.len(),
+                    &jpeg_data[..min(jpeg_data.len(), 16)]
+                );
+                image::load_from_memory(jpeg_data)
+                    .map_err(|e| Error::Decode(format!("Failed to decode JPEG: {}", e)))
+            },
+            ImageData::Raw { pixels, format } => {
+                if self.bits_per_component == 1
+                    && matches!(self.color_space, ColorSpace::DeviceGray)
+                    && self.ccitt_params.is_some()
+                {
+                    // Only genuinely CCITT-filtered images reach here — see
+                    // `extract_image_from_xobject`, which sets `ccitt_params`
+                    // solely when the XObject's `/Filter` is CCITTFaxDecode.
+                    let Some(params) = self.ccitt_params.clone() else {
+                        unreachable!("guarded by ccitt_params.is_some() above")
+                    };
+
+                    let decompressed = ccitt_bilevel::decompress_ccitt(pixels, &params)?;
+                    let grayscale =
+                        ccitt_bilevel::bilevel_to_grayscale(&decompressed, self.width, self.height);
+
+                    image::ImageBuffer::<image::Luma<u8>, Vec<u8>>::from_raw(
+                        self.width,
+                        self.height,
+                        grayscale,
+                    )
+                    .ok_or_else(|| Error::Decode("Invalid image dimensions".to_string()))
+                    .map(image::DynamicImage::ImageLuma8)
+                } else if self.bits_per_component == 1
+                    && matches!(self.color_space, ColorSpace::DeviceGray)
+                {
+                    // Packed 1-bit DeviceGray rows, `ceil(width / 8)` bytes
+                    // each, MSB first. `extract_image_from_xobject` unpacks
+                    // sub-byte images to 8-bit samples (with /Decode applied)
+                    // before storing, so this branch only serves externally
+                    // constructed images; it unpacks with the ISO 32000-1
+                    // §8.9.5.2 Table 90 default semantics: sample bit 0 ->
+                    // component 0.0 (black), bit 1 -> component 1.0 (white).
+                    let row_bytes = (self.width as usize).div_ceil(8);
+                    let mut grayscale =
+                        Vec::with_capacity(self.width as usize * self.height as usize);
+                    for row in 0..self.height as usize {
+                        let row_start = row * row_bytes;
+                        for col in 0..self.width as usize {
+                            let byte_idx = row_start + col / 8;
+                            let bit = pixels
+                                .get(byte_idx)
+                                .map(|b| (b >> (7 - (col % 8))) & 1)
+                                .unwrap_or(1);
+                            grayscale.push(if bit == 0 { 0x00 } else { 0xFF });
+                        }
+                    }
+
+                    image::ImageBuffer::<image::Luma<u8>, Vec<u8>>::from_raw(
+                        self.width,
+                        self.height,
+                        grayscale,
+                    )
+                    .ok_or_else(|| Error::Decode("Invalid image dimensions".to_string()))
+                    .map(image::DynamicImage::ImageLuma8)
+                } else {
+                    match (format, self.color_space) {
+                        (PixelFormat::RGB, ColorSpace::DeviceRGB) => {
+                            image::ImageBuffer::<image::Rgb<u8>, Vec<u8>>::from_raw(
+                                self.width,
+                                self.height,
+                                pixels.clone(),
+                            )
+                            .ok_or_else(|| Error::Decode("Invalid image dimensions".to_string()))
+                            .map(image::DynamicImage::ImageRgb8)
+                        },
+                        (PixelFormat::Grayscale, ColorSpace::DeviceGray) => {
+                            image::ImageBuffer::<image::Luma<u8>, Vec<u8>>::from_raw(
+                                self.width,
+                                self.height,
+                                pixels.clone(),
+                            )
+                            .ok_or_else(|| Error::Decode("Invalid image dimensions".to_string()))
+                            .map(image::DynamicImage::ImageLuma8)
+                        },
+                        _ => {
+                            let rgb_pixels = match format {
+                                PixelFormat::Grayscale => {
+                                    pixels.iter().flat_map(|&g| vec![g, g, g]).collect()
+                                },
+                                PixelFormat::CMYK => cmyk_to_rgb_with_transform(
+                                    pixels,
+                                    self.build_icc_transform().as_ref(),
+                                ),
+                                PixelFormat::RGB => pixels.clone(),
+                            };
+                            image::ImageBuffer::<image::Rgb<u8>, Vec<u8>>::from_raw(
+                                self.width,
+                                self.height,
+                                rgb_pixels,
+                            )
+                            .ok_or_else(|| Error::Decode("Invalid image dimensions".to_string()))
+                            .map(image::DynamicImage::ImageRgb8)
+                        },
+                    }
+                }
+            },
+        }
+    }
+
     /// Create a new PDF image.
     pub fn new(
         width: u32,
@@ -1691,6 +1840,450 @@ fn srgb_gamma(lin: f64) -> u8 {
     (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
 }
 
+/// Like [`cmyk_to_rgb`] but routes through an ICC transform when given,
+/// and falls through to §10.3.5 otherwise. Used by save_raw_as_* when
+/// the source image carries an ICC profile.
+#[cfg(feature = "rendering")]
+pub fn cmyk_to_rgb_with_transform(
+    cmyk: &[u8],
+    transform: Option<&crate::color::Transform>,
+) -> Vec<u8> {
+    if let Some(t) = transform {
+        return t.convert_cmyk_buffer(cmyk);
+    }
+    let mut rgb = Vec::with_capacity((cmyk.len() / 4) * 3);
+    for chunk in cmyk.as_chunks::<4>().0 {
+        let [r, g, b] = cmyk_pixel_to_rgb(chunk[0], chunk[1], chunk[2], chunk[3]);
+        rgb.push(r);
+        rgb.push(g);
+        rgb.push(b);
+    }
+    rgb
+}
+
+/// Decode a DeviceCMYK JPEG to raw 8-bpc CMYK samples (W*H*4 bytes,
+/// channel order C, M, Y, K). Output is the raw DCT sample plane treated
+/// as straight CMYK ink (0 = no ink, 255 = full coverage), matching how
+/// poppler / Ghostscript render DCTDecode CMYK streams inside a PDF.
+///
+/// `jpeg-decoder` 0.3 applies Adobe's `255 - x` inversion to EVERY
+/// 4-component JPEG that carries an Adobe APP14 marker
+/// (`color_convert_line_cmyk` for `transform = 0`; `color_convert_line_ycck`
+/// for `transform = 2`). PDF renderers do not do that inversion - they use
+/// the raw DCT samples as the CMYK ink. So whenever an Adobe marker is
+/// present, pdf_oxide must undo the decoder's inversion with a second
+/// `255 - x` to recover the raw samples:
+///
+/// - `color_transform = 0` (plain CMYK, Photoshop / Distiller default) -
+///   undo the decoder's `color_convert_line_cmyk` inversion.
+/// - `color_transform = 2` (YCCK, Adobe Illustrator default) - the decoder
+///   ran YCbCr->RGB plus `255 - K`; the same `255 - x` on all four channels
+///   recovers the raw CMYK plane.
+/// - no APP14 marker - the samples are used as-is (non-Adobe convention),
+///   left unchanged to avoid disturbing non-Adobe JPEG handling.
+///
+/// The jpeg-decoder inversion contract is pinned by
+/// `tests/test_jpeg_decoder_cmyk_contract.rs`; the Adobe decode path is
+/// covered by `tests/test_cmyk_jpeg_adobe_inversion.rs`. If a future
+/// jpeg-decoder release changes its inversion behaviour, those tests fire
+/// before real fixtures regress.
+///
+/// Used by the separation pipeline to route CMYK image channels directly
+/// to the matching ink plates without going through a colour-space
+/// conversion to RGB and back. Only the rendering feature consumes this;
+/// without it the function would be dead code under `-D warnings`.
+#[cfg(feature = "rendering")]
+pub(crate) fn decode_cmyk_jpeg_to_raw_cmyk(jpeg_data: &[u8]) -> Result<Vec<u8>> {
+    let mut decoder = jpeg_decoder::Decoder::new(std::io::Cursor::new(jpeg_data));
+    let cmyk = decoder
+        .decode()
+        .map_err(|e| Error::Decode(format!("Failed to decode CMYK JPEG: {}", e)))?;
+    let info = decoder
+        .info()
+        .ok_or_else(|| Error::Decode("JPEG info unavailable".to_string()))?;
+
+    let pixel_count = (info.width as usize) * (info.height as usize);
+    let expected = pixel_count * 4;
+    if cmyk.len() < expected {
+        return Err(Error::Decode(format!(
+            "CMYK JPEG decoded {} bytes, expected {}",
+            cmyk.len(),
+            expected
+        )));
+    }
+
+    let mut raw = cmyk;
+    raw.truncate(expected);
+    // jpeg-decoder has already applied a `255 - x` inversion; undo it to
+    // recover the raw DCT samples poppler uses as straight CMYK ink.
+    //
+    // The undo used to run only when an Adobe APP14 marker was present, which
+    // is wrong twice over. ISO 32000-1:2008 Table 13 (`docs/spec/pdf.md:2979`)
+    // says that when the marker is absent "the default value of ColorTransform
+    // shall be 1 if the image has three components and **0 otherwise**" — so
+    // for four components, no marker *is* transform 0, the very case the undo
+    // handles. And measurement settles it independently: `jpeg-decoder`
+    // returns byte-identical samples for the same image with and without the
+    // marker, pinned by `tests/test_cmyk_jpeg_without_app14_marker.rs`. A
+    // marker-less 4-component JPEG therefore kept the decoder's inversion and
+    // rendered as the complement of its ink.
+    //
+    // Only an explicit marker declaring some other transform opts out.
+    if cmyk_jpeg_samples_are_inverted(jpeg_data) {
+        for b in raw.iter_mut() {
+            *b = 255 - *b;
+        }
+    }
+    Ok(raw)
+}
+
+/// Whether `jpeg-decoder`'s output for this 4-component JPEG carries its
+/// `255 - x` inversion, so the extractor must undo it.
+///
+/// True when there is no Adobe APP14 marker (Table 13 makes that
+/// `ColorTransform 0` for four components) or when the marker declares
+/// transform 0 (plain CMYK) or 2 (YCCK). An explicit marker declaring anything
+/// else is taken at its word.
+#[cfg(feature = "rendering")]
+fn cmyk_jpeg_samples_are_inverted(jpeg_data: &[u8]) -> bool {
+    matches!(scan_app14_color_transform(jpeg_data), None | Some(0) | Some(2))
+}
+
+/// Like [`decode_cmyk_jpeg_to_rgb`] but applies the given ICC transform
+/// when provided, falling back to §10.3.5 otherwise. Used internally by
+/// `PdfImage::save_as_*` when the source image carries an ICCBased
+/// colour space (or when the document's `OutputIntents` supplied a
+/// default CMYK profile).
+///
+/// APP14 handling matches `decode_cmyk_jpeg_to_raw_cmyk`: when an Adobe
+/// marker is present (CMYK transform 0 or YCCK transform 2), jpeg-decoder's
+/// `255 - x` inversion is undone to recover the raw DCT samples poppler
+/// treats as straight CMYK; without a marker the samples pass through.
+#[cfg(feature = "rendering")]
+pub fn decode_cmyk_jpeg_to_rgb_with_profile(
+    jpeg_data: &[u8],
+    transform: Option<&crate::color::Transform>,
+) -> Result<Vec<u8>> {
+    let mut decoder = jpeg_decoder::Decoder::new(std::io::Cursor::new(jpeg_data));
+    let cmyk = decoder
+        .decode()
+        .map_err(|e| Error::Decode(format!("Failed to decode CMYK JPEG: {}", e)))?;
+    let info = decoder
+        .info()
+        .ok_or_else(|| Error::Decode("JPEG info unavailable".to_string()))?;
+
+    let pixel_count = (info.width as usize) * (info.height as usize);
+    let expected = pixel_count * 4;
+    if cmyk.len() < expected {
+        return Err(Error::Decode(format!(
+            "CMYK JPEG decoded {} bytes, expected {}",
+            cmyk.len(),
+            expected
+        )));
+    }
+
+    // Undo jpeg-decoder's Adobe `255 - x` inversion (applied for any APP14
+    // CMYK transform 0 or YCCK transform 2) to recover the raw DCT samples,
+    // which poppler / Ghostscript render as straight CMYK ink. No marker ->
+    // pass through unchanged.
+    let straight_cmyk: Vec<u8> = if cmyk_jpeg_samples_are_inverted(jpeg_data) {
+        cmyk[..expected].iter().map(|b| 255 - *b).collect()
+    } else {
+        cmyk[..expected].to_vec()
+    };
+
+    if let Some(t) = transform {
+        return Ok(t.convert_cmyk_buffer(&straight_cmyk));
+    }
+
+    // §10.3.5 additive-clamp fallback.
+    let mut rgb = Vec::with_capacity(pixel_count * 3);
+    for chunk in straight_cmyk.as_chunks::<4>().0 {
+        let [r, g, b] = cmyk_pixel_to_rgb(chunk[0], chunk[1], chunk[2], chunk[3]);
+        rgb.push(r);
+        rgb.push(g);
+        rgb.push(b);
+    }
+    Ok(rgb)
+}
+
+/// Walk the JPEG marker stream for an Adobe APP14 ("Adobe") segment and
+/// return its `color_transform` byte. The byte is 0 for plain CMYK
+/// (Photoshop), 1 for YCbCr (3-channel), 2 for YCCK (Adobe Illustrator).
+#[cfg(feature = "rendering")]
+fn scan_app14_color_transform(jpeg_data: &[u8]) -> Option<u8> {
+    let mut i = 0;
+    while i + 1 < jpeg_data.len() {
+        if jpeg_data[i] != 0xFF {
+            i += 1;
+            continue;
+        }
+        let marker = jpeg_data[i + 1];
+        i += 2;
+        if marker == 0x00 || marker == 0xFF {
+            continue;
+        }
+        if matches!(marker, 0xD0..=0xD9) || marker == 0x01 {
+            continue;
+        }
+        if i + 1 >= jpeg_data.len() {
+            break;
+        }
+        let seg_len = u16::from_be_bytes([jpeg_data[i], jpeg_data[i + 1]]) as usize;
+        if seg_len < 2 || i + seg_len > jpeg_data.len() {
+            break;
+        }
+        if marker == 0xEE && seg_len >= 14 {
+            let payload = &jpeg_data[i + 2..i + seg_len];
+            if payload.len() >= 12 && payload.starts_with(b"Adobe") {
+                return Some(payload[11]);
+            }
+        }
+        if marker == 0xDA {
+            break;
+        }
+        i += seg_len;
+    }
+    None
+}
+
+/// Decode a JBIG2-compressed PDF image stream into raw grayscale pixels.
+/// Decode a JBIG2 stencil into packed 1-bit rows in the PDF sample convention.
+///
+/// An explicit `/Mask` is an image mask, and §8.9.6.2 reads its *samples*: a
+/// sample of 0 marks the page. Table 12's example writes a JBIG2 image as
+/// `/DeviceGray /BitsPerComponent 1`, in which 0 is black — so a black JBIG2
+/// pixel is sample 0 and marks the page, which for an explicit mask means the
+/// base image shows through there.
+///
+/// Returns `((width + 7) / 8) * height` bytes, MSB first, which is the layout
+/// the stencil loop indexes. Without this the compressed bitstream reached
+/// that loop unchanged: almost every sample fell past the end of the buffer
+/// and the mask was silently ignored, so a scanned page rendered as the raw
+/// grey scan with no text knocked out.
+#[cfg(feature = "rendering")]
+pub(crate) fn decode_jbig2_stencil(
+    stream: &crate::object::Object,
+    obj_ref: Option<ObjectRef>,
+    dict: &std::collections::HashMap<String, crate::object::Object>,
+    doc: Option<&crate::document::PdfDocument>,
+    width: u32,
+    height: u32,
+) -> Result<Vec<u8>> {
+    let ImageData::Raw { pixels, .. } =
+        decode_jbig2_image(stream, obj_ref, dict, doc, width, height)?
+    else {
+        return Err(Error::Image("JBIG2 stencil decode returned no samples".to_string()));
+    };
+
+    let row_bytes = (width as usize).div_ceil(8);
+    // 0xFF = every sample 1 = "leave the previous contents unchanged", so a
+    // row the decoder did not reach masks nothing out rather than erasing the
+    // base image.
+    let mut packed = vec![0xFFu8; row_bytes * height as usize];
+    for y in 0..height as usize {
+        for x in 0..width as usize {
+            let Some(&g) = pixels.get(y * width as usize + x) else {
+                continue;
+            };
+            if g < 128 {
+                // black -> sample 0
+                packed[y * row_bytes + x / 8] &= !(0x80 >> (x % 8));
+            }
+        }
+    }
+    Ok(packed)
+}
+
+#[cfg(feature = "rendering")]
+fn decode_jbig2_image(
+    xobject: &crate::object::Object,
+    obj_ref: Option<ObjectRef>,
+    dict: &std::collections::HashMap<String, crate::object::Object>,
+    doc: Option<&crate::document::PdfDocument>,
+    width: u32,
+    height: u32,
+) -> Result<ImageData> {
+    // The Jbig2Decoder in src/decoders/jbig2.rs is a pass-through: it returns
+    // the raw compressed bitstream unchanged, which is exactly what hayro-jbig2
+    // needs as input.
+    let jbig2_bytes: Vec<u8> = if let (Some(d), Some(ref_id)) = (doc.as_ref(), obj_ref) {
+        d.decode_stream_with_encryption(xobject, ref_id)?
+    } else {
+        xobject.decode_stream_data()?
+    };
+
+    // Load optional JBIG2Globals (shared symbol dictionaries referenced by multiple
+    // embedded JBIG2 streams in the same PDF).
+    let globals: Option<Vec<u8>> = (|| -> Option<Vec<u8>> {
+        let dp = dict.get("DecodeParms")?.as_dict()?;
+        let globals_ref = dp.get("JBIG2Globals")?.as_reference()?;
+        let d = doc.as_ref()?;
+        let globals_obj = d.load_object(globals_ref).ok()?;
+        d.decode_stream_with_encryption(&globals_obj, globals_ref)
+            .ok()
+    })();
+
+    let image = hayro_jbig2::Image::new_embedded(&jbig2_bytes, globals.as_deref())
+        .map_err(|e| Error::Image(format!("JBIG2 decode error: {e}")))?;
+
+    struct PixelCollector {
+        pixels: Vec<u8>,
+        row_buf: Vec<u8>,
+    }
+
+    impl hayro_jbig2::Decoder for PixelCollector {
+        fn push_pixel(&mut self, black: bool) {
+            self.row_buf.push(if black { 0 } else { 255 });
+        }
+
+        // chunk_count is the number of 8-pixel groups, not individual pixels.
+        fn push_pixel_chunk(&mut self, black: bool, chunk_count: u32) {
+            let v = if black { 0u8 } else { 255u8 };
+            let n = chunk_count as usize * 8;
+            self.row_buf.extend(std::iter::repeat_n(v, n));
+        }
+
+        fn next_line(&mut self) {
+            self.pixels.append(&mut self.row_buf);
+        }
+    }
+
+    let mut collector = PixelCollector {
+        pixels: Vec::with_capacity((width * height) as usize),
+        row_buf: Vec::with_capacity(width as usize),
+    };
+
+    image
+        .decode(&mut collector)
+        .map_err(|e| Error::Image(format!("JBIG2 pixel decode error: {e}")))?;
+
+    Ok(ImageData::Raw {
+        pixels: collector.pixels,
+        format: PixelFormat::Grayscale,
+    })
+}
+
+/// Decode a JPEG 2000 (`/JPXDecode`) image stream into raw interleaved samples.
+///
+/// `JpxDecoder` is a pass-through, so `decode_stream_*` yields the raw JPEG 2000
+/// codestream, which OpenJPEG (`decoders::jpx::decode_jpx`) decodes to 8-bit
+/// component-interleaved samples.
+#[cfg(feature = "jpeg2000")]
+fn decode_jpx_image(
+    xobject: &crate::object::Object,
+    obj_ref: Option<ObjectRef>,
+    doc: Option<&crate::document::PdfDocument>,
+    color_space: &ColorSpace,
+    indexed: Option<(&IndexedResolution, Option<&crate::color::Transform>)>,
+    target: Option<(u32, u32)>,
+) -> Result<(ImageData, u32, u32)> {
+    let codestream: Vec<u8> = if let (Some(d), Some(ref_id)) = (doc.as_ref(), obj_ref) {
+        d.decode_stream_with_encryption(xobject, ref_id)?
+    } else {
+        xobject.decode_stream_data()?
+    };
+
+    // An /Indexed dictionary space makes the codestream's one component a
+    // table index, and §7.4.9 (pdf.md:3143) has the dictionary decide how the
+    // samples are read: "the colour space specifications in the JPEG2000 data
+    // shall be ignored". A JP2 file can carry a palette of its own for those
+    // indices; letting the decoder resolve it produced three colour
+    // components for a space that declares one, and the red channel was then
+    // taken as a grey level. The indices come back unscaled, one byte each,
+    // so the dictionary's table is read at 8 bits per index whatever
+    // /BitsPerComponent says the codestream packed them at.
+    if let Some((ir, transform)) = indexed {
+        let img = crate::decoders::jpx::decode_jpx_indices_at(&codestream, target)?;
+        let expanded = expand_indexed_to_rgb_with_transform(
+            &img.samples,
+            &ir.palette,
+            ir.base_fmt,
+            img.width,
+            img.height,
+            8,
+            transform,
+        )?;
+        return Ok((
+            ImageData::Raw {
+                pixels: expanded,
+                format: PixelFormat::RGB,
+            },
+            img.width,
+            img.height,
+        ));
+    }
+
+    let img = crate::decoders::jpx::decode_jpx_at(&codestream, target)?;
+
+    // A JPX codestream may carry an opacity channel alongside its colour
+    // channels — a greyscale image decodes to two components, an RGB one to
+    // four. Table 89's /SMaskInData entry (`docs/spec/pdf.md`:14527) governs
+    // that channel and defaults to 0:
+    //
+    //   0  If present, encoded soft-mask image information shall be ignored.
+    //
+    // So unless the image asks otherwise, the extra channel is dropped and the
+    // image is painted from its colour channels alone. Refusing to decode it —
+    // which is what an unrecognised component count used to do — loses the
+    // whole image: one real file is a single 551x337 grey+alpha JPX covering
+    // the page, and rejecting it rendered the page blank.
+    //
+    // How many of the decoded components are colour comes from the dictionary
+    // when it says, per the same table's /ColorSpace entry (pdf.md:14487):
+    // "If ColorSpace is present, any colour space specifications in the
+    // JPEG2000 data shall be ignored."
+    let declared = color_space.components();
+    let decoded = usize::from(img.num_components);
+    let colour_components = if declared > 0 && declared <= decoded {
+        declared
+    } else {
+        decoded
+    };
+
+    let format = match colour_components {
+        1 => PixelFormat::Grayscale,
+        3 => PixelFormat::RGB,
+        4 => PixelFormat::CMYK,
+        n => {
+            return Err(Error::UnsupportedFilter(format!(
+                "JPXDecode: unsupported JPEG 2000 component count {n}"
+            )))
+        },
+    };
+
+    // Drop the trailing opacity channel(s) if the decode produced more
+    // components than the colour space accounts for.
+    let samples = if colour_components == decoded {
+        img.samples
+    } else {
+        let px = img.samples.len() / decoded.max(1);
+        let mut out = Vec::with_capacity(px * colour_components);
+        for i in 0..px {
+            let base = i * decoded;
+            out.extend_from_slice(&img.samples[base..base + colour_components]);
+        }
+        log::debug!(
+            "JPXDecode: {decoded} components decoded, {colour_components} are colour; \
+             dropping the opacity channel per /SMaskInData default 0"
+        );
+        out
+    };
+
+    // The decoder may have chosen a lower resolution level than the `/Width`
+    // and `/Height` in the dictionary, so the caller must take the geometry
+    // from what came back rather than from the dictionary.
+    Ok((
+        ImageData::Raw {
+            pixels: samples,
+            format,
+        },
+        img.width,
+        img.height,
+    ))
+}
+
+#[cfg(not(feature = "rendering"))]
 fn decode_jbig2_image(
     _xobject: &crate::object::Object,
     _obj_ref: Option<ObjectRef>,
@@ -1705,6 +2298,7 @@ fn decode_jbig2_image(
 }
 
 
+#[cfg(not(feature = "jpeg2000"))]
 fn decode_jpx_image(
     _xobject: &crate::object::Object,
     _obj_ref: Option<ObjectRef>,

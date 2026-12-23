@@ -3,6 +3,8 @@
 //! Provides high-performance extraction of text, images, paths, and layout analysis.
 
 pub mod auto;
+#[cfg(feature = "rendering")]
+pub mod ccitt_bilevel;
 pub mod forms;
 pub mod gap_statistics;
 pub mod hierarchical;

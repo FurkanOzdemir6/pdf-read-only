@@ -1,5 +1,9 @@
 [workspace]
 
+# parts of the original that this copy does not have, still named in its files
+[workspace.lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("icc-lcms2", "cjk-render-fallback", "test-support"))'] }
+
 [workspace.lints.clippy]
 # `iter_over_hash_type` and the cast lints (`cast_possible_truncation`,
 # `cast_sign_loss`, `cast_possible_wrap`) are not set here yet: CI's
@@ -89,6 +93,18 @@ md-5 = { version = "0.11", optional = true } # MD5 for legacy R≤4 key derivati
 sha2 = "0.11"                                # SHA-256 for newer encryption
 stringprep = "0.1"                           # SASLprep for Unicode PDF passwords (R>=5)
 serde = { version = "1.0", features = ["derive"] }
+# only for the feature rendering, versions as in the original
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"], optional = true }
+jpeg-decoder = { version = "0.3", optional = true } # CMYK JPEG
+fax = { version = "0.3", optional = true }          # CCITT Group 3
+qcms = { version = "0.3", optional = true }         # ICC colors
+libc = { version = "0.2", optional = true }         # free_bytes
+tiny-skia = { version = "0.12", optional = true }
+fast_image_resize = { version = "6", optional = true }
+hayro-jbig2 = { version = "0.3", optional = true, default-features = false }
+hayro-jpeg2000 = { version = "0.4", optional = true, default-features = false }
+fontdb = { version = "0.24", optional = true }
+harfrust = { version = "0.13", optional = true }
 
 [dev-dependencies]
 hex-literal = "1.1.0"
@@ -97,6 +113,10 @@ hex-literal = "1.1.0"
 default = ["legacy-crypto"]
 # MD5 for the keys of PDF files with the older encryption (R4 and before)
 legacy-crypto = ["dep:md-5"]
+icc-qcms = ["dep:qcms"]
+jpeg2000 = ["dep:hayro-jpeg2000"]
+# a page as a picture, for the OCR of scanned pages
+rendering = ["dep:image", "dep:jpeg-decoder", "dep:fax", "icc-qcms", "jpeg2000", "dep:libc", "dep:tiny-skia", "dep:fast_image_resize", "dep:hayro-jbig2", "dep:fontdb", "dep:harfrust"]
 
 [profile.release]
 opt-level = 3

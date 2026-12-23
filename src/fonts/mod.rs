@@ -15,6 +15,8 @@ pub mod character_mapper;
 /// CID to Unicode mappings for predefined Adobe CJK character collections.
 pub mod cid_mappings;
 pub mod cmap;
+#[cfg(feature = "rendering")]
+pub mod form_fallback;
 pub mod font_dict; // Private module - only used internally by font_dict
 /// Process-level cross-document font cache for batch processing.
 pub mod global_cache;
@@ -31,6 +33,8 @@ pub mod type1_encoding;
 /// The one glyph decoder shared by extraction and rendering.
 pub(crate) mod unicode_decode;
 
+#[cfg(feature = "rendering")]
+pub use font_dict::CIDToGIDMap;
 pub use font_dict::{  Encoding, FontInfo, VerticalMetrics};
 pub use provenance::MappingProvenance;
 pub use truetype_cmap::TrueTypeCMap;

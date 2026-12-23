@@ -428,6 +428,14 @@ pub struct GraphicsStateStack {
 }
 
 impl GraphicsStateStack {
+    /// Get the current stack depth.
+    ///
+    /// The depth is always at least 1 (the initial state).
+    #[cfg(feature = "rendering")]
+    pub fn depth(&self) -> usize {
+        self.stack.len()
+    }
+
     /// Create a new graphics state stack with an initial state.
     ///
     /// # Examples
