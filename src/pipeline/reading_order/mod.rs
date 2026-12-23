@@ -11,7 +11,6 @@
 //! - [`SimpleStrategy`]: Simple top-to-bottom, left-to-right ordering
 
 pub mod article_thread;
-pub mod detectors;
 pub mod geometric;
 pub mod simple;
 pub mod structure_tree;
@@ -19,9 +18,6 @@ pub mod tategaki;
 pub mod xycut;
 
 pub use article_thread::ArticleThreadStrategy;
-pub use detectors::{
-    classify_region,        DetectorGlyph, ReadingOrderClass,
-};
 pub use geometric::GeometricStrategy;
 pub use simple::SimpleStrategy;
 pub use structure_tree::StructureTreeStrategy;
@@ -63,6 +59,7 @@ pub trait ReadingOrderStrategy: Send + Sync {
 
 /// Context information for reading order determination.
 #[derive(Debug, Default)]
+#[non_exhaustive]
 pub struct ReadingOrderContext {
     /// Current page number (0-indexed).
     pub page_number: u32,
@@ -102,11 +99,24 @@ pub struct ReadingOrderContext {
     /// Preserve the caller-supplied span order verbatim instead of running a
     /// reading-order strategy. Set when the converter has already established a
     /// non-geometric order the strategies cannot reproduce — currently the
-    /// two-column-prose column-major reorder (#734), whose ordering the
+    /// two-column-prose column-major reorder, whose ordering the
     /// geometric XY-cut fallback would otherwise re-derive as row-major and
     /// interleave the columns. Ignored when `mcid_order` is present (a tagged
     /// PDF's structure order wins).
     pub preserve_input_order: bool,
+
+    /// The table row or list item each piece of marked content belongs to,
+    /// as `(key, row id)` (`OrderedContent::row_id`). The tree states the
+    /// order of the parts of a row, so a read that crosses columns inside one
+    /// row, or between two rows that each span the columns, is the tree's
+    /// order and no sign that it is out of order.
+    pub mcid_rows: Vec<(crate::pipeline::reading_order::structure_tree::McidKey, u32)>,
+
+    /// The page's drawn horizontal rules, each `(x_min, x_max, y)` in page
+    /// space (y up), in no particular order, where its span ordering asked
+    /// for them (a heading across a column cut). The geometric strategy
+    /// reads them there. Empty when not asked for.
+    pub(crate) horizontal_rules: Vec<(f32, f32, f32)>,
 }
 
 impl ReadingOrderContext {

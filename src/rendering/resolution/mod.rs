@@ -57,7 +57,7 @@
 //!        Type 3 stitching, Type 4 PostScript calculator — drive what the
 //!        resolver consults when a colour space carries a function.
 //!      - §11.7.4 (overprint, `/OP`, `/op`, `/OPM`) drives `OverprintResolver`.
-//!      - §11.3.5.1 / §11.3.5.2 (blend modes, separable vs. non-separable)
+//!      - §11.3.5.1 / §11.3.5 (blend modes, separable vs. non-separable)
 //!        drive `BlendResolver`.
 //!      - §11.4 (transparency / soft masks / clipping) drives `ClipResolver`.
 //!      - §14.11.5 (`/OutputIntents`) and §10 (colour management) drive
@@ -139,14 +139,11 @@
 // resolved-color variants are referenced unconditionally and no longer
 // need the blanket dead-code suppression that was here during the
 // migration.
-#![allow(dead_code)]
 
-pub(crate) mod backend;
 pub(crate) mod blend;
 pub(crate) mod clip;
 pub(crate) mod color;
 pub(crate) mod context;
-pub(crate) mod ink;
 pub(crate) mod intent;
 pub(crate) mod overprint;
 pub(crate) mod pipeline;
@@ -155,9 +152,7 @@ pub(crate) mod separation_backend;
 #[cfg(test)]
 pub(crate) mod test_support;
 
-pub(crate) use backend::PaintBackend;
-pub(crate) use context::{IccTransformCache, ResolutionContext};
+pub(crate) use context::{IccTransformCache, ResolutionContext, TintProgramCache};
 pub(crate) use intent::{DeviceColor, LogicalColor, PaintIntent, PaintKind, PaintSide};
 pub(crate) use pipeline::ResolutionPipeline;
-pub(crate) use resolved::{ClipPlan, InkName, ResolvedColor};
-pub(crate) use separation_backend::{SeparationBackend, SeparationSurface};
+pub(crate) use resolved::ResolvedColor;

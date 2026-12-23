@@ -5,15 +5,12 @@
 //!
 //! Phase 4
 
+pub(crate) mod ext_gstate;
 pub mod graphics_state;
 pub mod operators;
 pub mod parser;
 
-pub use graphics_state::Matrix;
-#[cfg(feature = "rendering")]
-pub use graphics_state::GraphicsState;
+pub use graphics_state::{GraphicsState, Matrix};
 pub use operators::{Operator, TextElement};
 pub use parser::parse_and_execute_text_only;
-pub use parser::parse_content_stream;
-pub use parser::parse_content_stream_images_only;
-pub use parser::parse_content_stream_paths_only;
+pub use parser::with_inline_image_colour_spaces;

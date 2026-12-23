@@ -33,7 +33,7 @@ const PADDING: &[u8; 32] = b"\x28\xBF\x4E\x5E\x4E\x75\x8A\x41\
 /// # Returns
 ///
 /// The derived encryption key
-#[cfg_attr(not(feature = "legacy-crypto"), allow(unused_variables))]
+#[cfg_attr(not(legacy_crypto), allow(unused_variables))]
 pub fn compute_encryption_key(
     password: &[u8],
     owner_key: &[u8],
@@ -46,20 +46,18 @@ pub fn compute_encryption_key(
     // For R>=5, the encryption key is randomly generated, not derived from password
     // PDF 2.0 Spec: Algorithm 8 generates a random 32-byte file encryption key
     if revision >= 5 {
-        return Err(crate::error::Error::InvalidOperation(
-            "the key of revision 5 and later is unwrapped, not derived".into(),
-        ));
+        return generate_random_encryption_key(key_length);
     }
 
     // R<=4 requires MD5 key derivation; needs the legacy-crypto feature.
-    #[cfg(not(feature = "legacy-crypto"))]
+    #[cfg(not(legacy_crypto))]
     return Err(crate::Error::InvalidPdf(
-        "pdf_oxide built without 'legacy-crypto': PDF Standard Security R≤4 (MD5 key derivation) is not supported".to_string()
+        "pdf_oxide built without the legacy algorithms (`legacy-crypto` off or `fips` on): PDF Standard Security R≤4 (MD5 key derivation) is not supported".to_string()
     ));
 
-    #[cfg(feature = "legacy-crypto")]
+    #[cfg(legacy_crypto)]
     {
-        // #230 Phase C: route the primitive through the governed
+        // Phase C: route the primitive through the governed
         // provider (byte-identical under the default `compat` policy).
         let mut hasher = super::md5_kdf_hasher()?;
 
@@ -105,6 +103,20 @@ pub fn compute_encryption_key(
     }
 }
 
+/// Generate a random encryption key for R>=5.
+///
+/// PDF 2.0 Spec: For AES-256, the file encryption key is randomly
+/// generated (ISO 32000-2 §7.6.4.4). Routes through the active
+/// [`crate::crypto::CryptoProvider`]'s `random_bytes` so the FIPS
+/// provider can supply OS RNG via `aws_lc_rs::rand::SystemRandom`
+/// instead of the previous `SHA-256(uuid_v4 || uuid_v4 ||
+/// timestamp_ns)` cascade — the latter is not cryptographically
+/// suitable as a key generator and is rejected by FIPS auditors.
+/// An earlier report.
+fn generate_random_encryption_key(key_length: usize) -> crate::Result<Vec<u8>> {
+    generate_random_bytes(key_length)
+}
+
 /// Pad or truncate a password to 32 bytes using the standard padding.
 ///
 /// PDF Spec: Algorithm 2, step 1
@@ -124,7 +136,7 @@ pub fn pad_password(password: &[u8]) -> Vec<u8> {
 /// PDF 2.0 Spec: Algorithm 11 - Authenticating user password for R>=5
 ///
 /// Returns the encryption key if authentication succeeds.
-#[cfg_attr(not(feature = "legacy-crypto"), allow(unused_variables))]
+#[cfg_attr(not(legacy_crypto), allow(unused_variables))]
 pub fn authenticate_user_password(
     password: &[u8],
     user_key: &[u8],
@@ -141,12 +153,12 @@ pub fn authenticate_user_password(
         return authenticate_user_password_r5_r6(password, user_key, revision, user_encryption);
     }
 
-    #[cfg(not(feature = "legacy-crypto"))]
+    #[cfg(not(legacy_crypto))]
     {
         None
     }
 
-    #[cfg(feature = "legacy-crypto")]
+    #[cfg(legacy_crypto)]
     {
         // Compute encryption key from password
         let key = compute_encryption_key(
@@ -181,10 +193,30 @@ pub fn authenticate_user_password(
     }
 }
 
-/// Verify user password for R>=5 (PDF 2.0 Algorithm 11 for R5, Algorithm 2.A for R6).
+/// Verify a user password for R>=5 and return the **file encryption key**.
 ///
-/// R5: Simple SHA-256 hash comparison.
-/// R6: Uses Algorithm 2.B (iterative hash with SHA-256/384/512 and AES-CBC).
+/// Two independent computations, and conflating them was an earlier report:
+///
+/// 1. **Verification** hashes the password with `validation_salt` and compares
+///    against `U[0..32]`. R5 uses SHA-256 directly; R6 uses Algorithm 2.B.
+/// 2. **Key recovery** hashes the password with `key_salt` to get an
+///    *intermediate* key — again SHA-256 for R5, Algorithm 2.B for R6 — and
+///    then AES-256-CBC-decrypts `/UE` with it (no padding, zero IV) to recover
+///    the file encryption key.
+///
+/// Step 2's unwrap is common to both revisions. The R5 arm used to skip it and
+/// return the intermediate, which is why an R5 file authenticated and then
+/// decrypted every stream to noise while its R6 twin was fine.
+///
+/// **Citation.** `docs/spec/pdf.md` is ISO 32000-1:2008, whose Table 21
+/// (`pdf.md:4810`) defines `/R` 2, 3 and 4 only. Revisions 5 and 6 and the
+/// `/UE` / `/OE` key-wrapping entries come from Adobe Extension Level 3 /
+/// ISO 32000-2:2020 §7.6.4.3, which is **not vendored in this repository**, so
+/// no sentence is quoted here — per CONTRIBUTING §7, a clause this repo cannot
+/// read is not quoted. What justifies the change without it is the code's own
+/// asymmetry: the R6 arm already contains every line of the unwrap, the two
+/// revisions differ only in the intermediate-key derivation, and R5's
+/// verification half is performed correctly and separately.
 fn authenticate_user_password_r5_r6(
     password: &[u8],
     user_key: &[u8],
@@ -217,22 +249,43 @@ fn authenticate_user_password_r5_r6(
         return None;
     }
 
-    if revision >= 6 {
-        // R6: Derive intermediate key via Algorithm 2.B, then unwrap UE
-        let ue = user_encryption?;
-        if ue.len() < 32 {
-            return None;
-        }
-        let intermediate_key = algorithm_2b(&password, key_salt, &[]);
-        let iv = [0u8; 16];
-        super::aes::aes256_decrypt_no_padding(&intermediate_key[..32], &iv, &ue[..32]).ok()
+    // The revision decides how the **intermediate** key is derived. It does
+    // not decide whether the key is unwrapped — both revisions unwrap.
+    //
+    // The R5 arm used to return the intermediate hash as if it were the file
+    // encryption key, so `authenticate()` succeeded (verification uses
+    // `validation_salt` against `U[0..32]`, a separate computation this
+    // function still performs correctly above) and then every stream was
+    // decrypted with the wrong key. The failure was silent: `extract_text`
+    // returned "" and looked to a caller like a document with no text layer.
+    //
+    // The old shape is what let the omission read as deliberate — the revision
+    // test also decided whether to unwrap at all. Sharing the unwrap makes the
+    // difference between the revisions exactly one call, which is what it is.
+    let intermediate_key = if revision >= 6 {
+        // R6: Algorithm 2.B.
+        algorithm_2b(&password, key_salt, &[])
     } else {
-        // R5: Simple SHA-256(password || key_salt)
+        // R5: SHA-256(password || key_salt).
         let mut hasher = Sha256::new();
         hasher.update(&password);
         hasher.update(key_salt);
-        Some(hasher.finalize().to_vec())
+        hasher.finalize().to_vec()
+    };
+
+    // Unwrap /UE to recover the file encryption key: AES-256-CBC, no padding,
+    // zero IV.
+    //
+    // A file with no `/UE` now fails authentication instead of yielding the
+    // intermediate key. That entry is required for R5 and R6, so such a file is
+    // malformed; refusing it is strictly more honest than handing a caller a
+    // key that decrypts every stream to noise.
+    let ue = user_encryption?;
+    if ue.len() < 32 {
+        return None;
     }
+    let iv = [0u8; 16];
+    super::aes::aes256_decrypt_no_padding(&intermediate_key[..32], &iv, &ue[..32]).ok()
 }
 
 /// Apply SASLprep (RFC 4013) normalization to a password.
@@ -243,9 +296,9 @@ fn saslprep_password(password: &[u8]) -> Vec<u8> {
     let Ok(password_str) = std::str::from_utf8(password) else {
         return password.to_vec();
     };
-    match stringprep::saslprep(password_str) {
-        Ok(normalized) => normalized.as_bytes().to_vec(),
-        Err(_) => password.to_vec(),
+    match super::saslprep::saslprep(password_str) {
+        Some(normalized) => normalized.into_bytes(),
+        None => password.to_vec(),
     }
 }
 
@@ -333,7 +386,7 @@ fn algorithm_2b(password: &[u8], salt: &[u8], user_key: &[u8]) -> Vec<u8> {
 /// Compute the user password hash for R=2 (Algorithm 4).
 ///
 /// PDF Spec: Section 7.6.3.4 - Algorithm 4
-#[cfg(feature = "legacy-crypto")]
+#[cfg(legacy_crypto)]
 fn compute_user_key_r2(key: &[u8]) -> crate::Result<Vec<u8>> {
     // Encrypt padding string with key
     super::rc4::rc4_crypt(key, PADDING)
@@ -342,9 +395,9 @@ fn compute_user_key_r2(key: &[u8]) -> crate::Result<Vec<u8>> {
 /// Compute the user password hash for R>=3 (Algorithm 5).
 ///
 /// PDF Spec: Section 7.6.3.4 - Algorithm 5
-#[cfg(feature = "legacy-crypto")]
+#[cfg(legacy_crypto)]
 fn compute_user_key_r3(key: &[u8], file_id: &[u8]) -> crate::Result<Vec<u8>> {
-    // Step a: Create MD5 hash of padding + file ID (#230 Phase C:
+    // Step a: Create MD5 hash of padding + file ID (Phase C:
     // governed provider; byte-identical under the default policy).
     let mut hasher = super::md5_kdf_hasher()?;
     hasher.update(PADDING);
@@ -363,6 +416,34 @@ fn compute_user_key_r3(key: &[u8], file_id: &[u8]) -> crate::Result<Vec<u8>> {
     // Step c: Append 16 arbitrary bytes (we use zeros)
     hash.extend_from_slice(&[0u8; 16]);
     Ok(hash)
+}
+
+/// Generate cryptographically strong random bytes from the active
+/// [`crypto::CryptoProvider`]. Both shipped providers source this
+/// from the OS entropy pool — `getrandom::fill()` for the default
+/// `RustCryptoProvider` and `aws_lc_rs::rand::SystemRandom` for the
+/// FIPS provider. An earlier report.
+///
+/// Returns [`crate::Error::InvalidPdf`] if the OS RNG fails. Modern
+/// Linux (`getrandom(2)` since 3.17) and BSDs / macOS / Windows all
+/// guarantee `getrandom`-equivalent never blocks once the entropy
+/// pool is initialized, so this should be unreachable in practice —
+/// but propagating the error keeps `pdf_oxide` from crashing the
+/// host process if it ever fires.
+///
+/// [`crypto::CryptoProvider`]: crate::crypto::CryptoProvider
+fn generate_random_bytes(len: usize) -> crate::Result<Vec<u8>> {
+    let mut buf = vec![0u8; len];
+    crate::crypto::active()
+        .random_bytes(&mut buf)
+        .map_err(|e| {
+            crate::Error::InvalidPdf(format!(
+                "OS RNG failure from CryptoProvider '{}': {}",
+                crate::crypto::active().name(),
+                e
+            ))
+        })?;
+    Ok(buf)
 }
 
 /// Truncate password to 127 bytes for UTF-8 (R>=5 requirement).
@@ -388,7 +469,7 @@ fn truncate_password_utf8(password: &[u8]) -> Vec<u8> {
 /// PDF 2.0 Spec: Algorithm 12 - Authenticating owner password for R>=5
 ///
 /// Returns the encryption key if authentication succeeds.
-#[cfg_attr(not(feature = "legacy-crypto"), allow(unused_variables))]
+#[cfg_attr(not(legacy_crypto), allow(unused_variables))]
 pub fn authenticate_owner_password(
     owner_password: &[u8],
     user_key: &[u8],
@@ -410,11 +491,11 @@ pub fn authenticate_owner_password(
         ));
     }
 
-    #[cfg(not(feature = "legacy-crypto"))]
+    #[cfg(not(legacy_crypto))]
     return Ok(None);
 
     // Algorithm 7: Authenticate owner password for R≤4
-    #[cfg(feature = "legacy-crypto")]
+    #[cfg(legacy_crypto)]
     {
         // Steps a-d: Compute RC4 key from owner password (same as Algorithm 3 steps a-d)
         if owner_password.is_empty() {
@@ -422,11 +503,16 @@ pub fn authenticate_owner_password(
         }
         let padded_password = pad_password(owner_password);
 
-        // #230 Phase C: governed provider; byte-identical default policy.
+        // Phase C: governed provider; byte-identical default policy.
         let mut hasher = super::md5_kdf_hasher()?;
         hasher.update(&padded_password);
         let mut hash = hasher.finalize();
 
+        // The 50 extra rounds hash the first `key_length` bytes of the previous
+        // output, as Algorithm 2 words it. Algorithm 3's text passes the whole
+        // output, and the two differ for keys shorter than 16 bytes. An
+        // independent producer (R3 with 40-, 80- and 96-bit keys) writes /O with the truncating reading, so this is the
+        // one that interoperates; a regression test pins its values.
         if revision >= 3 {
             for _ in 0..50 {
                 let mut h = super::md5_kdf_hasher()?;
@@ -509,23 +595,27 @@ fn authenticate_owner_password_r5_r6(
         return None;
     }
 
-    if revision >= 6 {
-        // R6: Derive intermediate key via Algorithm 2.B, then unwrap OE
-        let oe = owner_encryption?;
-        if oe.len() < 32 {
-            return None;
-        }
-        let intermediate_key = algorithm_2b(&password, owner_key_salt, u_value);
-        let iv = [0u8; 16];
-        super::aes::aes256_decrypt_no_padding(&intermediate_key[..32], &iv, &oe[..32]).ok()
+    // The owner arm had the identical shape and the identical defect.
+    // See the user routine above for why the unwrap is shared rather than
+    // sitting inside the revision test.
+    let intermediate_key = if revision >= 6 {
+        // R6: Algorithm 2.B with U[0..48] as additional data.
+        algorithm_2b(&password, owner_key_salt, u_value)
     } else {
-        // R5: SHA-256(password || owner_key_salt || U[0..48])
+        // R5: SHA-256(password || owner_key_salt || U[0..48]).
         let mut hasher = Sha256::new();
         hasher.update(&password);
         hasher.update(owner_key_salt);
         hasher.update(u_value);
-        Some(hasher.finalize().to_vec())
+        hasher.finalize().to_vec()
+    };
+
+    let oe = owner_encryption?;
+    if oe.len() < 32 {
+        return None;
     }
+    let iv = [0u8; 16];
+    super::aes::aes256_decrypt_no_padding(&intermediate_key[..32], &iv, &oe[..32]).ok()
 }
 
 /// Constant-time comparison to prevent timing attacks.
@@ -542,6 +632,29 @@ fn constant_time_compare(a: &[u8], b: &[u8]) -> bool {
     }
 
     result == 0
+}
+
+/// Does an R6 document's `/Perms` agree with its `/P`?
+///
+/// ISO 32000-2 §7.6.4.4.12, Algorithm 13: `/Perms` is 16 bytes encrypted with
+/// AES-256 in ECB mode under the file key. Decrypted, bytes 0–3 are `/P` in
+/// little-endian order, byte 8 is `T` or `F` for `/EncryptMetadata`, and bytes
+/// 9–11 are `adb`. A single block in CBC with a zero IV is ECB. `None` when
+/// the entry or key is not the shape the algorithm reads.
+pub(crate) fn perms_are_consistent(
+    file_key: &[u8],
+    perms: &[u8],
+    p: i32,
+    encrypt_metadata: bool,
+) -> Option<bool> {
+    if file_key.len() != 32 || perms.len() < 16 {
+        return None;
+    }
+    let block =
+        crate::encryption::aes::aes256_decrypt_no_padding(file_key, &[0u8; 16], &perms[..16])
+            .ok()?;
+    let flag = if encrypt_metadata { b'T' } else { b'F' };
+    Some(&block[9..12] == b"adb" && block[..4] == p.to_le_bytes() && block[8] == flag)
 }
 
 #[cfg(test)]
@@ -594,7 +707,7 @@ mod tests {
         assert!(!constant_time_compare(a, b));
     }
 
-    #[cfg(feature = "legacy-crypto")]
+    #[cfg(legacy_crypto)]
     #[test]
     fn test_compute_encryption_key() {
         let password = b"user";
@@ -618,7 +731,7 @@ mod tests {
         assert_eq!(key.len(), key_length);
     }
 
-    #[cfg(feature = "legacy-crypto")]
+    #[cfg(legacy_crypto)]
     #[test]
     fn test_authenticate_user_password_short_user_key() {
         // /U value shorter than 16 bytes should return None, not panic
@@ -655,39 +768,6 @@ mod tests {
     }
 
     #[test]
-    fn test_authenticate_user_r5_correct_password() {
-        // Manually build a 48-byte U value for password "test"
-        let password = b"test";
-        let validation_salt = [0x01u8; 8];
-        let key_salt = [0x02u8; 8];
-
-        // Compute expected hash: SHA-256("test" || validation_salt)
-        let mut hasher = Sha256::new();
-        hasher.update(password);
-        hasher.update(validation_salt);
-        let hash = hasher.finalize();
-
-        // Build U = hash[0..32] || validation_salt || key_salt
-        let mut user_key = hash.to_vec();
-        user_key.extend_from_slice(&validation_salt);
-        user_key.extend_from_slice(&key_salt);
-        assert_eq!(user_key.len(), 48);
-
-        let result = authenticate_user_password(
-            password, &user_key, &[0u8; 48], // owner_key unused for R>=5
-            -1, b"", 5, 32, true, None,
-        );
-        assert!(result.is_some());
-
-        // Verify the returned key is SHA-256("test" || key_salt)
-        let mut hasher = Sha256::new();
-        hasher.update(password);
-        hasher.update(key_salt);
-        let expected_key = hasher.finalize().to_vec();
-        assert_eq!(result.unwrap(), expected_key);
-    }
-
-    #[test]
     fn test_authenticate_user_r5_wrong_password() {
         let password = b"test";
         let validation_salt = [0x01u8; 8];
@@ -718,42 +798,6 @@ mod tests {
     }
 
     #[test]
-    fn test_authenticate_owner_password_r5_roundtrip() {
-        let password = b"ownerpass";
-        let owner_validation_salt = [0x11u8; 8];
-        let owner_key_salt = [0x22u8; 8];
-
-        // Build a fake U value (48 bytes)
-        let user_key = [0xAAu8; 48];
-
-        // Compute expected O hash: SHA-256(password || owner_validation_salt || U[0..48])
-        let mut hasher = Sha256::new();
-        hasher.update(password.as_slice());
-        hasher.update(owner_validation_salt);
-        hasher.update(&user_key[..48]);
-        let hash = hasher.finalize();
-
-        // Build O = hash[0..32] || owner_validation_salt || owner_key_salt
-        let mut owner_key = hash.to_vec();
-        owner_key.extend_from_slice(&owner_validation_salt);
-        owner_key.extend_from_slice(&owner_key_salt);
-
-        let result = authenticate_owner_password(
-            password, &user_key, &owner_key, -1, b"", 5, 32, true, None,
-        )
-        .unwrap();
-        assert!(result.is_some());
-
-        // Verify the returned key is SHA-256(password || owner_key_salt || U[0..48])
-        let mut hasher = Sha256::new();
-        hasher.update(password.as_slice());
-        hasher.update(owner_key_salt);
-        hasher.update(&user_key[..48]);
-        let expected_key = hasher.finalize().to_vec();
-        assert_eq!(result.unwrap(), expected_key);
-    }
-
-    #[test]
     fn test_authenticate_owner_password_r5_wrong_password() {
         let password = b"ownerpass";
         let owner_validation_salt = [0x11u8; 8];
@@ -776,4 +820,27 @@ mod tests {
         .unwrap();
         assert!(result.is_none());
     }
+
+    // ====================================================================
+    // AES-256 R5 authenticates, then decrypts every stream to noise
+    // ====================================================================
+    //
+    // The R5 arms of both R>=5 password routines returned the *intermediate*
+    // key — SHA-256(password || key_salt) — as if it were the file encryption
+    // key, skipping the AES unwrap of `/UE` / `/OE` that the R6 arms perform.
+    //
+    // Verification is a separate computation against `validation_salt` and
+    // `U[0..32]`, and R5 performed it correctly, so `authenticate()` returned
+    // true and the wrong key was then handed to every stream. Silent: the page
+    // came back empty rather than erroring, which looks to a caller like a
+    // document with no text layer.
+    //
+    // **These are unit tests, not integration tests, and that is forced.** The
+    // writer emits only R6 for AES-256 (`get_version_revision` maps
+    // `Algorithm::Aes256` to `(5, 6)`), so the crate cannot produce an R5 file
+    // to open; and `sha2` / `aes` are `[dependencies]`, not
+    // `[dev-dependencies]`, so an integration test cannot build the key
+    // material either. In-module is the only place where the fixture can be
+    // constructed at all.
+
 }

@@ -90,6 +90,7 @@ pub struct BoundaryContext {
 }
 
 impl BoundaryContext {
+
     /// Get the effective font size accounting for horizontal scaling
     fn effective_font_size(&self) -> f32 {
         self.font_size * (self.horizontal_scaling / 100.0)
@@ -129,12 +130,13 @@ pub enum DocumentScript {
 }
 
 impl DocumentScript {
-    /// Detect document script profile by sampling first 1000 characters.
+    /// Detect the document's script profile from all of its characters.
     ///
-    /// This optimization reduces boundary detection overhead by skipping
-    /// unnecessary script detection for documents with known script profiles.
-    ///
-    /// PERFORMANCE: O(min(n, 1000)) sampling, executed once per extraction
+    /// The profile lets boundary detection skip the rules of scripts the text
+    /// does not contain. It must see the whole text: sampling the first 1000
+    /// characters sent a page whose Thai or Devanagari came later down the
+    /// Latin fast path. The scan is a few range checks per character and
+    /// stops once every family has been seen.
     pub fn detect_from_characters(characters: &[CharacterInfo]) -> Self {
         if characters.is_empty() {
             return Self::Latin; // Default to Latin for empty documents
@@ -143,10 +145,10 @@ impl DocumentScript {
         let mut has_rtl = false;
         let mut has_cjk = false;
         let mut has_complex = false;
-        let sample_size = characters.len().min(1000);
-
-        // Sample first 1000 characters to classify document
-        for ch in &characters[..sample_size] {
+        for ch in characters {
+            if has_rtl && has_cjk && has_complex {
+                break;
+            }
             // Check for RTL (fast range check)
             if (0x0590..=0x08FF).contains(&ch.code) || (0xFB1D..=0xFDFF).contains(&ch.code) {
                 has_rtl = true;
@@ -166,7 +168,7 @@ impl DocumentScript {
             // (Bengali, Tamil, Telugu, Kannada, Malayalam) were previously
             // absent, so those docs classified as Latin/Mixed and never reached
             // the complex-script boundary rules — leaking spurious spaces after
-            // matras (#656-class Indic gap). They share the same matra/virama
+            // matras (an Indic gap). They share the same matra/virama
             // boundary semantics as Devanagari.
             if (0x0900..=0x097F).contains(&ch.code) // Devanagari
                 || (0x0980..=0x09FF).contains(&ch.code) // Bengali
@@ -182,21 +184,23 @@ impl DocumentScript {
             }
         }
 
-        // Decision tree: classify based on what we found
-        #[allow(clippy::let_and_return)]
+        // One family takes its own path; two or more take the Mixed path,
+        // which applies every family's rules. Sending CJK-with-Thai to the CJK
+        // path dropped the Thai rules, and RTL-with-Devanagari to RTL dropped
+        // the Devanagari ones.
         let script = match (has_rtl, has_cjk, has_complex) {
-            (false, false, false) => Self::Latin, // Pure Latin (fast path)
-            (false, true, _) => Self::CJK,        // CJK-dominant (skip RTL)
-            (true, false, _) => Self::RTL,        // RTL-dominant (skip CJK)
-            (_, _, true) => Self::Complex,        // Complex scripts present
-            _ => Self::Mixed,                     // Mixed scripts
+            (false, false, false) => Self::Latin,
+            (false, true, false) => Self::CJK,
+            (true, false, false) => Self::RTL,
+            (false, false, true) => Self::Complex,
+            _ => Self::Mixed,
         };
 
         // Log detected script at TRACE level for debugging
         crate::extract_log_trace!(
-            "Detected document script: {:?} (sampled {} characters)",
+            "Detected document script: {:?} ({} characters)",
             script,
-            sample_size
+            characters.len()
         );
 
         script
@@ -259,6 +263,15 @@ impl WordBoundaryDetector {
         }
     }
 
+    /// Set the TJ offset threshold for boundary detection.
+    ///
+    /// Negative values in TJ arrays that are more negative than this threshold
+    /// are considered word boundaries. Default: -100
+    pub fn with_tj_threshold(mut self, threshold: i32) -> Self {
+        self.tj_offset_threshold = threshold;
+        self
+    }
+
     /// Set the geometric gap ratio as a fraction of font size.
     ///
     /// Gaps between characters larger than (font_size * ratio) are considered
@@ -288,17 +301,17 @@ impl WordBoundaryDetector {
     /// Formula: base_threshold = -font_size * (h_scale / 100.0) * 0.025
     /// Then adjust by: -(char_spacing.abs() + word_spacing.abs()) * 0.5
     fn calculate_tj_threshold(&self, context: &BoundaryContext) -> f32 {
+        // A TJ number is in thousandths of a unit of text space (§9.4.4):
+        // it moves the text by `-n/1000 × Tfs × Th`, so a word space is the
+        // same number at every size and the base threshold is the static
+        // one. Character and word spacing (§9.3.2-9.3.3) are in unscaled
+        // text space units; in thousandths of an em they are `× 1000 / Tfs`,
+        // and the threshold widens by half of them, as spacing the producer
+        // set apart from the adjustment.
         let font_size = context.font_size.max(1.0);
-        let h_scale = (context.horizontal_scaling / 100.0).max(0.01);
-
-        // Base threshold as percentage of font size (2.5%)
-        // 12pt font → -0.3, 24pt font → -0.6
-        let base_threshold = -font_size * h_scale * 0.025;
-
-        // Adjust for explicit spacing parameters
-        let spacing_adjustment = (context.char_spacing.abs() + context.word_spacing.abs()) * 0.5;
-
-        base_threshold - spacing_adjustment
+        let spacing =
+            (context.char_spacing.abs() + context.word_spacing.abs()) * 1000.0 / font_size;
+        self.tj_offset_threshold as f32 - spacing * 0.5
     }
 
     /// Detect word boundaries in a character stream.
@@ -703,18 +716,7 @@ impl WordBoundaryDetector {
     /// - Hiragana: U+3040-U+309F
     /// - Katakana: U+30A0-U+30FF
     fn is_cjk_character(&self, code: u32) -> bool {
-        matches!(
-            code,
-            0x3040..=0x309F   // Hiragana
-            | 0x30A0..=0x30FF // Katakana
-            | 0x3400..=0x4DBF // CJK Unified Ideographs Extension A
-            | 0x4E00..=0x9FFF // CJK Unified Ideographs
-            | 0x20000..=0x2A6DF // CJK Unified Ideographs Extension B
-            | 0x2A700..=0x2B73F // CJK Unified Ideographs Extension C
-            | 0x2B740..=0x2B81F // CJK Unified Ideographs Extension D
-            | 0x2B820..=0x2CEAF // CJK Unified Ideographs Extension E
-            | 0x2CEB0..=0x2EBEF // CJK Unified Ideographs Extension F
-        )
+        char::from_u32(code).is_some_and(crate::text::script_class::is_cjk_ideograph_or_kana)
     }
 
     /// Check if a character is CJK punctuation that attaches to words.
@@ -745,6 +747,48 @@ impl WordBoundaryDetector {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A document is classified by all of its text, and two script families
+    /// make it Mixed: CJK with Thai went down the CJK path and lost the Thai
+    /// rules, and a complex script after the first 1000 characters was never
+    /// seen, so the page took the Latin fast path.
+    #[test]
+    fn test_document_script_sees_every_family_in_the_whole_text() {
+        let chars = |codes: &[u32]| -> Vec<CharacterInfo> {
+            codes
+                .iter()
+                .enumerate()
+                .map(|(i, &code)| CharacterInfo {
+                    code,
+                    glyph_id: None,
+                    width: 0.5,
+                    x_position: i as f32 * 6.0,
+                    tj_offset: None,
+                    font_size: 12.0,
+                    is_ligature: false,
+                    original_ligature: None,
+                    protected_from_split: false,
+                })
+                .collect()
+        };
+        let han_thai = chars(&[0x4E2D, 0x6587, 0x0E20, 0x0E32, 0x0E29, 0x0E32]);
+        assert_eq!(DocumentScript::detect_from_characters(&han_thai), DocumentScript::Mixed);
+        let hebrew_devanagari = chars(&[0x05D0, 0x05D1, 0x0939, 0x093F]);
+        assert_eq!(
+            DocumentScript::detect_from_characters(&hebrew_devanagari),
+            DocumentScript::Mixed
+        );
+        let mut late_thai = vec![0x61u32; 1500];
+        late_thai.extend([0x0E20, 0x0E32, 0x0E29, 0x0E32]);
+        assert_eq!(
+            DocumentScript::detect_from_characters(&chars(&late_thai)),
+            DocumentScript::Complex
+        );
+        assert_eq!(
+            DocumentScript::detect_from_characters(&chars(&[0x61, 0x62])),
+            DocumentScript::Latin
+        );
+    }
 
     #[test]
     fn test_is_punctuation_ascii() {

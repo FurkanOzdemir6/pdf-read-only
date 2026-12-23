@@ -40,25 +40,26 @@
 //! ```
 
 pub mod article_threads;
+pub mod layout_attributes;
+mod parent_lookup;
 mod parser;
 pub mod spatial_table_detector;
 pub mod table_extractor;
 pub mod traversal;
 pub mod types;
 
-pub use article_threads::{parse_article_threads, ArticleThread, };
-pub use parser::{parse_structure_tree, parse_structure_tree_with_budget};
-pub use spatial_table_detector::{
-       TableDetectionConfig,
-};
+pub use article_threads::{parse_article_threads, ArticleThread};
+pub(crate) use parser::parse_structure_tree_of_document_content;
+pub use spatial_table_detector::TableDetectionConfig;
 pub use table_extractor::{
-      extract_table_from_spans_on_page,
-      find_table_elements_all_pages, Table,     };
-pub use traversal::{
-      traverse_structure_tree_all_pages, ListRole,
-    OrderedContent,
+    extract_table_from_spans_on_page, Table, TableRow,
 };
+pub use traversal::{
+     traverse_structure_tree_all_pages, InlineLayout, ListNumbering, OrderedContent, StructContainer,
+};
+pub use types::{is_object_reference_mcid,  object_reference_mcid};
 pub(crate) use types::{resolve_mcid_key, unambiguous_mcid_scopes};
 pub use types::{
-    ActualTextIndex, MarkInfo, McidScope,   StructElem, StructTreeRoot,
-    };
+    ActualTextIndex, MarkInfo, McidScope, StructChild, StructElem,
+    StructTreeRoot, StructType,
+};

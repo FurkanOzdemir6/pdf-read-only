@@ -8,7 +8,7 @@
 //! parsing or signature-construction code.
 //!
 //! See `docs/CRYPTO_PROVIDERS.md` (added in Phase 8) for the
-//! end-to-end story; tracking issue #236.
+//! end-to-end story; tracking an earlier report.
 //!
 //! # Trait shape
 //!
@@ -34,7 +34,8 @@
 
 use super::error::Result;
 use super::types::{
-    AesKeySize,  HashAlgorithm, Padding,   };
+    AesKeySize,  HashAlgorithm, Padding,   
+};
 
 /// Incremental hashing.
 ///
@@ -126,6 +127,12 @@ pub trait CryptoProvider: Send + Sync + 'static {
     /// provider trait guarantees AES support; only `rc4()` may fail
     /// at call time under FIPS.
     fn symmetric(&self) -> &dyn SymmetricCipher;
+
+    /// Fill `out` with cryptographically strong random bytes. Both
+    /// providers source this from the OS RNG; `RustCryptoProvider`
+    /// uses `getrandom`, `AwsLcProvider` uses
+    /// `aws_lc_rs::rand::SystemRandom`.
+    fn random_bytes(&self, out: &mut [u8]) -> Result<()>;
 
 }
 

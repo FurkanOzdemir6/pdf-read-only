@@ -1,4 +1,4 @@
-//! Comprehensive auto-extraction — public vocabulary (v0.3.51, #517).
+//! Comprehensive auto-extraction — public vocabulary.
 //!
 //! The configured-once [`AutoExtractor`] returns *all* recoverable text
 //! from a PDF — native text **and** text embedded in images,
@@ -44,8 +44,8 @@ pub enum ExtractMode {
     /// The default (README locked decision 2).
     #[default]
     Auto,
-    /// OCR everything, ignore any native text layer (the #460
-    /// "suspect text layer" forced-OCR escape hatch).
+    /// OCR everything, ignore any native text layer (the "suspect text
+    /// layer" forced-OCR escape hatch).
     ForceOcr,
 }
 
@@ -59,8 +59,10 @@ pub enum ExtractMode {
 /// [`high_fidelity`](Self::high_fidelity)), or the
 /// [`builder`](Self::builder) (mirrors the in-repo `OcrConfigBuilder`).
 /// `serde` is the JSON config wire at the C-ABI.
+// `deny_unknown_fields`: a misspelt key in the JSON config is an error, not
+// a setting silently left at its default.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default, rename_all = "snake_case")]
+#[serde(default, rename_all = "snake_case", deny_unknown_fields)]
 #[non_exhaustive]
 pub struct AutoExtractOptions {
     /// Text-vs-OCR mode. Default [`ExtractMode::Auto`].
@@ -93,6 +95,7 @@ impl Default for AutoExtractOptions {
 }
 
 impl AutoExtractOptions {
+
     /// The default — `Auto` per-region routing with image-table
     /// reconstruction (calibrated thresholds).
     #[must_use]
@@ -109,7 +112,6 @@ impl AutoExtractOptions {
     }
 
 }
-
 
 /// Per-page classification outcome (T0/T0.5 — pure inspection).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -165,52 +167,9 @@ pub enum ReasonCode {
     OcrLowConfidenceFallback,
     /// Region/page yielded no recoverable content.
     Empty,
-}
-
-/// Where a region's text came from. `#[non_exhaustive]`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-#[non_exhaustive]
-pub enum ExtractSource {
-    /// pdf_oxide native text-layer extraction.
-    NativeText,
-    /// OCR (region or full page).
-    Ocr,
-    /// Structured image-table reconstruction.
-    ImageTableRecovery,
-    /// Degraded fallback to native after an unavailable/low-confidence
-    /// higher tier (paired with a non-`Ok` [`ReasonCode`]).
-    Fallback,
-}
-
-
-/// Lightweight document classification (the cheap `classify_document`
-/// preflight — no OCR, no rasterisation).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-#[non_exhaustive]
-pub struct DocumentClassification {
-    /// Per-page kinds.
-    pub pages: Vec<PageKind>,
-    /// 0-based page indices needing OCR.
-    pub pages_needing_ocr: Vec<usize>,
-    /// Aggregate `mostly_text` / `mostly_scanned` / `mixed`.
-    pub summary: DocumentSummary,
-}
-
-/// Aggregate document character. `#[non_exhaustive]`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-#[non_exhaustive]
-pub enum DocumentSummary {
-    /// Predominantly born-digital text.
-    MostlyText,
-    /// Predominantly scanned/image.
-    MostlyScanned,
-    /// Heterogeneous (case Q).
-    Mixed,
-    /// No meaningful content.
-    Empty,
+    /// OCR produced the text, but its character-weighted confidence is
+    /// below 0.70: the text is likely wrong in places and worth review.
+    OcrLowConfidence,
 }
 
 // ───────────────────────── classifier (T2/T2.5/T3) ─────────────────────────
@@ -349,6 +308,155 @@ pub fn is_cjk_dominant_text(text: &str) -> bool {
     total > 0 && (cjk as f32 / total as f32) > 0.5
 }
 
+/// The share of a page's codes past which its text layer is unusable: the
+/// limit the replacement-character check below applies to decoded text.
+const UNUSABLE_CODE_SHARE: f32 = 0.20;
+
+/// What a page's codes say about whether its text is what it shows
+/// (ISO 32000-1:2008 §9.10.2).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum MappingEvidence {
+    /// Every code (or all but a few) mapped through a method §9.10.2 names:
+    /// the text is the file's own, whatever its words look like.
+    Mapped,
+    /// This share of the codes has no Unicode value from any method.
+    Unmapped(f32),
+    /// Some codes were read as Unicode code points by guess, or nothing is
+    /// known about the page's codes: the text alone has to be judged.
+    Unknown,
+}
+
+/// The share of a page's words, past which a page whose codes all mapped is
+/// still judged by its text: a font whose encoding maps its codes to the
+/// wrong characters (a producer reusing a standard encoding for another
+/// script's glyphs) yields mostly words of punctuation and symbols.
+const MARK_WORD_SHARE: f32 = 0.30;
+
+/// The evidence of a page's code counts, beside its `text` (an unmapped code
+/// is dropped from the text, so it is added back to the glyphs shown).
+pub(crate) fn mapping_evidence(
+    mapping: Option<crate::extractors::text::CodeMapping>,
+    text: &str,
+) -> MappingEvidence {
+    // A code with no value is counted once: when the text keeps its U+FFFD
+    // (`set_preserve_unmapped_glyphs`) that character is not a shown glyph.
+    let shown = text
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '\u{FFFD}')
+        .count();
+    let Some(mapping) = mapping else {
+        return MappingEvidence::Unknown;
+    };
+    let total = shown + mapping.unmapped as usize;
+    if total == 0 {
+        return MappingEvidence::Unknown;
+    }
+    let unmapped = mapping.unmapped as f32 / total as f32;
+    if unmapped > UNUSABLE_CODE_SHARE {
+        return MappingEvidence::Unmapped(unmapped);
+    }
+    if mapping.guessed > 0 || mark_word_share(text) >= MARK_WORD_SHARE {
+        return MappingEvidence::Unknown;
+    }
+    MappingEvidence::Mapped
+}
+
+/// The share of `text`'s words with no letter or digit (of any script), a run
+/// of one word repeated (dot leaders, rules) counted once.
+fn mark_word_share(text: &str) -> f32 {
+    let mut total = 0usize;
+    let mut marks = 0usize;
+    let mut prev: Option<&str> = None;
+    for word in text.split_whitespace() {
+        if prev == Some(word) {
+            continue;
+        }
+        prev = Some(word);
+        total += 1;
+        if !word.chars().any(char::is_alphanumeric) {
+            marks += 1;
+        }
+    }
+    if total == 0 {
+        0.0
+    } else {
+        marks as f32 / total as f32
+    }
+}
+
+/// [`text_quality_gate`] with what the page's codes say. Unmapped codes make
+/// the layer unusable; codes that all mapped make it usable unless the text
+/// itself is replacement, control or private-use characters; and with no
+/// evidence the text alone is judged, as [`text_quality_gate`] does.
+pub(crate) fn text_quality_gate_with(text: &str, evidence: MappingEvidence) -> Option<ReasonCode> {
+    match evidence {
+        MappingEvidence::Unmapped(_) => Some(ReasonCode::GlyphMappingMissing),
+        MappingEvidence::Unknown => text_quality_gate(text),
+        MappingEvidence::Mapped => {
+            let total = text.chars().count();
+            if total < 16 {
+                return None;
+            }
+            if garbled_share(text) > UNUSABLE_CODE_SHARE {
+                return Some(ReasonCode::GlyphMappingMissing);
+            }
+            // Codes a font's encoding maps to the wrong characters read as
+            // punctuation and symbols with almost no letters or digits, in
+            // any script. A run of one mark repeated (dot leaders, rules) is
+            // one mark here, so a table of contents is not mistaken for it.
+            (letter_share_beside_marks(text) < UNUSABLE_CODE_SHARE)
+                .then_some(ReasonCode::TextLayerBelowThreshold)
+        },
+    }
+}
+
+/// The share of `text`'s characters other than white space that are letters
+/// or digits (of any script), counting a run of one repeated mark once.
+fn letter_share_beside_marks(text: &str) -> f32 {
+    let mut total = 0usize;
+    let mut letters = 0usize;
+    let mut prev_mark: Option<char> = None;
+    for c in text.chars().filter(|c| !c.is_whitespace()) {
+        if c.is_alphanumeric() {
+            letters += 1;
+            total += 1;
+            prev_mark = None;
+        } else if prev_mark != Some(c) {
+            total += 1;
+            prev_mark = Some(c);
+        }
+    }
+    if total == 0 {
+        1.0
+    } else {
+        letters as f32 / total as f32
+    }
+}
+
+/// The share of `text` that is U+FFFD, a control character other than
+/// whitespace, or a private-use character (a notdef or tofu glyph).
+fn garbled_share(text: &str) -> f32 {
+    let mut total = 0usize;
+    let mut bad = 0usize;
+    for c in text.chars() {
+        total += 1;
+        // Half-open ranges: HT, LF, VT, FF, CR and SP are whitespace and are
+        // not counted.
+        if c == '\u{FFFD}'
+            || ('\u{0}'..'\u{9}').contains(&c)
+            || ('\u{E}'..'\u{20}').contains(&c)
+            || ('\u{E000}'..='\u{F8FF}').contains(&c)
+        {
+            bad += 1;
+        }
+    }
+    if total == 0 {
+        0.0
+    } else {
+        bad as f32 / total as f32
+    }
+}
+
 /// T0.5 enriched text-quality gate (research §3a).
 /// Pure: operates on the native-extracted text only. Returns the
 /// degrading [`ReasonCode`] if the "born-digital" text is unusable, or
@@ -373,7 +481,7 @@ pub fn text_quality_gate(text: &str) -> Option<ReasonCode> {
     // Half-open `..` ranges are intentional: HT(0x09) LF(0x0A) VT(0x0B)
     // FF(0x0C) CR(0x0D) and SP(0x20) are legitimate whitespace and are
     // deliberately NOT counted as garbled (the range stops *before*
-    // 0x09 and *before* 0x20) — #519 review.
+    // 0x09 and *before* 0x20) — a review finding.
     let bad = chars
         .iter()
         .filter(|&&c| {
@@ -479,20 +587,27 @@ pub fn classify_from_signals(
         // Sparse text over a scan (case G) — the headline fix: text
         // *presence* is not enough; coverage must be relative.
         if s.text_area_ratio < sparse_text_max || !usable_text {
+            // Clean, visible native glyphs over a scan (a stamp, a Bates
+            // number, a slide headline) are content the raster does not
+            // hold: the page is mixed, and its native text is merged with
+            // the OCR of the raster rather than discarded for it. An
+            // invisible layer is an OCR sidecar, not content of its own.
+            if s.text_glyph_count > 0 && s.garbled_ratio <= 0.20 && s.invisible_text_ratio < 0.50 {
+                return (PageKind::Mixed, 0.80, ReasonCode::TextLayerBelowThreshold);
+            }
             let conf = if s.codec == ImageCodecClass::Ccitt || s.codec == ImageCodecClass::Jbig2 {
                 0.95
             } else {
                 0.85
             };
-            // A full-bleed background image with a real, usable text
-            // layer (a slide headline, a deck cover) is not "no text
-            // layer" — the text is there, mapped correctly, and
-            // extractable; it just doesn't cover enough of the page to
-            // outweigh the scan-dominant image coverage. Report the
-            // honest reason (coverage too low) rather than claiming no
-            // text layer exists at all, which would tell a caller who
-            // inspects `reason` there is nothing to extract.
-            let reason = if usable_text {
+            // A full-bleed background image with a real, extractable
+            // headline is not "no text layer" — the glyphs are there
+            // and mapped. `usable_text` requires `min_glyphs` (24), so
+            // a short slide title ("Quarterly Results") was reported as
+            // having no text layer even though `extract_text` returned
+            // it. Any clean native glyphs mean a text layer exists; it
+            // is just too sparse to outweigh the scan coverage.
+            let reason = if s.text_glyph_count > 0 && s.garbled_ratio <= 0.20 {
                 ReasonCode::TextLayerBelowThreshold
             } else {
                 ReasonCode::NoTextLayerPresent
@@ -523,7 +638,7 @@ pub fn classify_from_signals(
         // Only genuinely garbled glyphs (broken CMap/CID) or text
         // sitting over raster route to OCR. Without this guard a tiny
         // valid text PDF was misclassified `Scanned` and wrongly
-        // listed in `pages_needing_ocr` (#519 cross-binding smoke).
+        // listed in `pages_needing_ocr` (cross-binding smoke).
         let clean = s.garbled_ratio <= 0.20 && s.fragmented_word_ratio <= 0.80;
         if clean && s.image_area_ratio < 0.05 {
             return (PageKind::TextLayer, 0.60, ReasonCode::NativeTextHighConfidence);
@@ -556,167 +671,38 @@ pub fn classify_from_signals(
     (PageKind::Scanned, conf, ReasonCode::NoTextLayerPresent)
 }
 
-/// Roll per-page kinds into a [`DocumentSummary`] (case Q — never a
-/// forced single doc mode; this is an *aggregate* only).
-#[must_use]
-pub fn summarise(pages: &[PageKind]) -> DocumentSummary {
-    if pages.is_empty() || pages.iter().all(|k| *k == PageKind::Empty) {
-        return DocumentSummary::Empty;
-    }
-    let non_empty: Vec<&PageKind> = pages.iter().filter(|k| **k != PageKind::Empty).collect();
-    let text = non_empty
-        .iter()
-        .filter(|k| matches!(k, PageKind::TextLayer))
-        .count();
-    let scanned = non_empty
-        .iter()
-        .filter(|k| matches!(k, PageKind::Scanned))
-        .count();
-    let n = non_empty.len();
-    if text * 100 >= n * 80 {
-        DocumentSummary::MostlyText
-    } else if scanned * 100 >= n * 80 {
-        DocumentSummary::MostlyScanned
-    } else {
-        DocumentSummary::Mixed
-    }
-}
-
 // ─────────────────────────── AutoExtractor (T4–T8) ─────────────────────────
 //
 // The configured-once, reusable object (api-design.md §3 — rejected the
 // document-bolted sketch). Construction is cheap & infallible (no I/O,
-// never downloads — #513); model provisioning is the separate
+// never downloads); model provisioning is the separate
 // build-time `prefetch_models()`. The native/markdown/html/classify
 // surface needs **no** `ocr` feature; OCR enrichment is `#[cfg(feature
 // = "ocr")]` and **always** degrades gracefully (warn + native
 // fallback + typed reason — never fail-loud; only security ops
 // fail-closed — `feedback_extraction_graceful_fallback`).
 
-use crate::document::PdfDocument;
-
-/// Comprehensive auto-extractor — configure once, reuse across pages
-/// and documents (#517).
-#[derive(Debug, Clone)]
-pub struct AutoExtractor {
-    opts: AutoExtractOptions,
-}
-
-impl Default for AutoExtractor {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl AutoExtractor {
-    /// Default extractor (`balanced` preset, `ExtractMode::Auto`).
-    /// Infallible, no I/O, never downloads (#513).
-    #[must_use]
-    pub fn new() -> Self {
-        Self {
-            opts: AutoExtractOptions::balanced(),
-        }
-    }
-
-    // ── tier-1 simple: text / markdown / html ──
-
-    /// Per-page text. `Auto`/`ForceOcr` route via classification; OCR is
-    /// attempted only with the `ocr` feature and **always** falls back
-    /// to native text + a `log::warn` if unavailable/failed (never
-    /// crashes, never silent-empty — the reason is observable via
-    /// [`extract_page`](Self::extract_page)).
-    pub fn extract_text(&self, doc: &PdfDocument, page: usize) -> crate::Result<String> {
-        // TextOnly is the cheapest path and must NOT classify —
-        // classification pulls spans/images, defeating the stated
-        // "fast" contract (#519 review). `doc.extract_text` itself
-        // fails closed on an encrypted-unauthenticated PDF (case L),
-        // so the security invariant holds without classifying here.
-        if matches!(self.opts.mode, ExtractMode::TextOnly) {
-            return doc.extract_text(page);
-        }
-        // Auto/ForceOcr: classify (fails closed on encrypted, case L)
-        // then route. `route` owns the OCR-vs-native decision and the
-        // observable provenance.
-        let cls = doc.classify_page(page)?;
-        Ok(self.route(doc, page, &cls)?.0)
-    }
-
-
-
-
-
-    /// The single source of truth for the Auto/ForceOcr routing
-    /// decision **and** its resulting provenance: returns the text plus
-    /// the *actual* `(ExtractSource, ReasonCode)`. A native fallback
-    /// after a failed / empty / not-compiled OCR is reported as
-    /// [`ExtractSource::Fallback`], never mislabelled as
-    /// [`ExtractSource::Ocr`] (#519 review). Always falls back to
-    /// native text with a precise `log::warn`; never crashes, never
-    /// silent-empty. `cls` is the already-computed classification (the
-    /// caller classifies once — no double work for the rich path).
-    fn route(
-        &self,
-        doc: &PdfDocument,
-        page: usize,
-        cls: &PageClassification,
-    ) -> crate::Result<(String, ExtractSource, ReasonCode)> {
-        let force = matches!(self.opts.mode, ExtractMode::ForceOcr)
-            || self.opts.force_ocr_pages.contains(&page);
-        let needs_ocr =
-            force || matches!(cls.kind, PageKind::Scanned | PageKind::ImageText | PageKind::Mixed);
-        if !needs_ocr {
-            return Ok((doc.extract_text(page)?, ExtractSource::NativeText, cls.reason));
-        }
-        // Distinguish "OCR ran but produced nothing / errored" from
-        // "OCR was unavailable (feature off / models absent)". Only the
-        // former is `OcrLowConfidenceFallback`; the latter is
-        // `OcrRequestedButUnavailable` per the `ReasonCode` docs
-        // (PR #519 review — the reason code was previously always
-        // `OcrRequestedButUnavailable` even when OCR was attempted).
-        #[allow(unused_mut)]
-        let mut ocr_attempted = false;
-        {
-            log::warn!(
-                "auto-extract: OCR unavailable (ocr feature not enabled) \
-                 for page {page} (kind={:?}); falling back to native \
-                 text (reason OcrRequestedButUnavailable)",
-                cls.kind
-            );
-        }
-        // The classifier wanted OCR but it is unavailable. Do NOT
-        // blanket-label the native fallback "partial / OCR-unavailable":
-        // if the native text we got is itself high-quality (passes the
-        // T0.5 gate) the extraction is genuinely COMPLETE — trust the
-        // gate over the routing guess. Only when the native fallback is
-        // *also* poor is the result truly degraded. Without this a
-        // misclassified text page reported `partial_success` /
-        // `ocr_requested_but_unavailable` despite a perfect extraction
-        // (#519 cross-binding smoke).
-        let native = doc.extract_text(page)?;
-        if !native.trim().is_empty() && text_quality_gate(&native).is_none() {
-            Ok((native, ExtractSource::NativeText, ReasonCode::NativeTextHighConfidence))
-        } else {
-            let reason = if ocr_attempted {
-                // OCR genuinely ran but failed / produced no usable text.
-                ReasonCode::OcrLowConfidenceFallback
-            } else {
-                // OCR was never run: feature off, or models absent.
-                ReasonCode::OcrRequestedButUnavailable
-            };
-            Ok((native, ExtractSource::Fallback, reason))
-        }
-    }
-
-
-
-
-    // ── tier-2 rich: per-region + typed reasons ──
-
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn is_hex(s: &str, len: usize) -> bool {
+        s.len() == len && s.bytes().all(|b| b.is_ascii_hexdigit())
+    }
+
+    /// The JSON config is the options' wire format at every binding; a
+    /// misspelt key must be refused, not leave its setting at the default.
+    #[test]
+    fn test_options_json_with_an_unknown_key_is_refused() {
+        assert!(
+            serde_json::from_str::<AutoExtractOptions>(r#"{"min_text_confidance": 0.9}"#).is_err()
+        );
+        let known: AutoExtractOptions =
+            serde_json::from_str(r#"{"emit_placeholders": false}"#).expect("a known key parses");
+        assert!(!known.emit_placeholders);
+        let all = serde_json::to_string(&AutoExtractOptions::default()).expect("serialize");
+        assert_eq!(serde_json::from_str::<AutoExtractOptions>(&all).ok(), Some(Default::default()));
+    }
 
     #[test]
     fn extract_mode_default_is_auto() {
@@ -743,6 +729,149 @@ mod tests {
             producer_prior: ProducerPrior::Unknown,
             page_is_empty: false,
         }
+    }
+
+    /// A page with no glyphs is classified by its images, paths and
+    /// structure alone: its text's render modes, garbling, fragmented and
+    /// repeated words change nothing, so a reader that need not gather them
+    /// may leave them at zero. Nor is such a page ever a text layer, the one
+    /// kind the text-quality gate can override.
+    #[test]
+    fn test_a_page_without_glyphs_is_classified_alike_whatever_its_text_signals() {
+        let mut seed = 0x51a7_e5c0_9d3b_11f7u64;
+        let mut next = move |m: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % m
+        };
+        let unit = |v: u64| v as f32 / 1000.0;
+        let opts = AutoExtractOptions::balanced();
+        let codecs = [
+            ImageCodecClass::None,
+            ImageCodecClass::Ccitt,
+            ImageCodecClass::Jbig2,
+            ImageCodecClass::Dct,
+            ImageCodecClass::Other,
+        ];
+        let priors = [
+            ProducerPrior::Scanner,
+            ProducerPrior::Authoring,
+            ProducerPrior::Unknown,
+        ];
+        let mut kinds = std::collections::HashSet::new();
+        for _ in 0..20_000 {
+            let mut s = sig();
+            s.image_area_ratio = if next(4) == 0 { 0.0 } else { unit(next(1001)) };
+            s.codec = codecs[next(5) as usize];
+            s.vector_path_count = [0, 1, 10, 23, 24, 25, 400][next(7) as usize];
+            s.vector_path_density = unit(next(1001));
+            s.has_reliable_structure = next(2) == 0;
+            s.producer_prior = priors[next(3) as usize];
+            s.page_is_empty = next(3) == 0;
+            // No glyph covers any of the page.
+            s.text_area_ratio = 0.0;
+            let neutral = s;
+            s.invisible_text_ratio = unit(next(1001));
+            s.garbled_ratio = unit(next(1001));
+            s.fragmented_word_ratio = unit(next(1001));
+            s.consecutive_repeat_ratio = unit(next(1001));
+            let (kind, _, _) = classify_from_signals(&s, &opts);
+            let (neutral_kind, _, _) = classify_from_signals(&neutral, &opts);
+            assert_eq!(kind, neutral_kind, "{s:?}");
+            assert_ne!(kind, PageKind::TextLayer, "{s:?}");
+            kinds.insert(format!("{kind:?}"));
+        }
+        assert!(kinds.len() >= 2, "kinds reached: {kinds:?}");
+    }
+
+    /// Text of `n` letters, in words of five.
+    fn words(n: usize) -> String {
+        "abcde ".repeat(n / 5)
+    }
+
+    #[test]
+    fn test_codes_that_map_to_words_of_punctuation_leave_the_text_to_be_judged() {
+        // A standard encoding laid over another script's glyphs: every code
+        // maps, to marks and symbols.
+        let soup = ". *( )+( ,-( ! ! \"# $%& '() y/3 = 9 / : ( / ^ .(:& #$ ! & , / ( ! 1L";
+        assert_eq!(mapping_evidence(counts(0, 0), soup), MappingEvidence::Unknown);
+        // Dot leaders repeat one word, counted once: a contents page stays mapped.
+        let contents = "Contents 1 Introduction . . . . . . . . . . 1 2 Methods . . . . . . . 3";
+        assert_eq!(mapping_evidence(counts(0, 0), contents), MappingEvidence::Mapped);
+    }
+
+    fn counts(unmapped: u32, guessed: u32) -> Option<crate::extractors::text::CodeMapping> {
+        Some(crate::extractors::text::CodeMapping { unmapped, guessed })
+    }
+
+    #[test]
+    fn test_codes_that_all_mapped_are_mapped_evidence() {
+        assert_eq!(mapping_evidence(counts(0, 0), &words(200)), MappingEvidence::Mapped);
+        // A few codes without a value among many mapped ones stay mapped.
+        assert_eq!(mapping_evidence(counts(3, 0), &words(200)), MappingEvidence::Mapped);
+    }
+
+    #[test]
+    fn test_unmapped_codes_past_the_limit_make_the_layer_unusable() {
+        // 120 codes dropped as unmapped beside 30 shown: 80% have no value.
+        assert_eq!(mapping_evidence(counts(120, 0), &words(30)), MappingEvidence::Unmapped(0.8));
+        assert_eq!(
+            text_quality_gate_with("readable looking text here", MappingEvidence::Unmapped(0.8)),
+            Some(ReasonCode::GlyphMappingMissing)
+        );
+    }
+
+    #[test]
+    fn test_a_kept_replacement_character_is_not_counted_as_shown() {
+        // 20 mapped letters and 6 unmapped codes kept as U+FFFD: 6 of 26
+        // codes have no value, past a fifth, whether or not they are kept.
+        let kept = format!("{} {}", "abcde ".repeat(4), "\u{FFFD}".repeat(6));
+        let dropped = "abcde ".repeat(4);
+        assert_eq!(mapping_evidence(counts(6, 0), &kept), mapping_evidence(counts(6, 0), &dropped));
+        assert!(matches!(mapping_evidence(counts(6, 0), &dropped), MappingEvidence::Unmapped(_)));
+    }
+
+    #[test]
+    fn test_guessed_codes_or_no_counts_leave_the_text_to_be_judged() {
+        assert_eq!(mapping_evidence(counts(0, 5), &words(200)), MappingEvidence::Unknown);
+        assert_eq!(mapping_evidence(None, &words(200)), MappingEvidence::Unknown);
+        assert_eq!(mapping_evidence(counts(0, 0), ""), MappingEvidence::Unknown);
+        let frag = "a b c d e f g h i j k l m n o p q r s t";
+        assert_eq!(
+            text_quality_gate_with(frag, MappingEvidence::Unknown),
+            text_quality_gate(frag),
+            "with no evidence the text gate decides"
+        );
+    }
+
+    #[test]
+    fn test_mapped_short_tokens_pass_but_mapped_replacement_text_does_not() {
+        let short = "a an to be is it of on at by in up so no we he me us do go";
+        assert!(text_quality_gate(short).is_some(), "the text gate alone flags it");
+        assert_eq!(text_quality_gate_with(short, MappingEvidence::Mapped), None);
+        let tofu: String = "\u{E000}".repeat(40);
+        assert_eq!(
+            text_quality_gate_with(&tofu, MappingEvidence::Mapped),
+            Some(ReasonCode::GlyphMappingMissing),
+            "codes mapped to private-use characters are still unusable"
+        );
+    }
+
+    #[test]
+    fn test_mapped_punctuation_soup_is_unusable_but_a_dotted_contents_page_is_not() {
+        let soup = ",- ./+.( ,/.0, .'.( 1.$.$$#.$.'!.$..& ?@''/ ?/&'3 ?&'@ ,-( ! ! \"# $%&";
+        assert_eq!(
+            text_quality_gate_with(soup, MappingEvidence::Mapped),
+            Some(ReasonCode::TextLayerBelowThreshold)
+        );
+        let contents = "Contents 1 Introduction . . . . . . . . . . . . . . . . . . . 1 \
+                        2 Methods . . . . . . . . . . . . . . . . . . . . . . . 3 \
+                        3 Results ...................................... 7";
+        assert_eq!(text_quality_gate_with(contents, MappingEvidence::Mapped), None);
+        // Letters of any script count as letters.
+        let other_script = "Перв. примен. Справ. № Подп. и дата Взам. инв. № Инв. № дубл.";
+        assert_eq!(text_quality_gate_with(other_script, MappingEvidence::Mapped), None);
     }
 
     #[test]
@@ -799,12 +928,13 @@ mod tests {
         assert!(c >= 0.95);
 
         // Sparse text over a scan (case G — the headline fix): a tiny
-        // header must NOT classify as TextLayer.
+        // header must NOT classify as TextLayer. Its clean, visible glyphs
+        // are kept alongside the OCR of the scan: Mixed.
         let mut s = sig();
         s.image_area_ratio = 0.95;
         s.text_glyph_count = 60; // a Bates/header line
         s.text_area_ratio = 0.02; // but covers ~nothing
-        assert_eq!(classify_from_signals(&s, &AutoExtractOptions::balanced()).0, PageKind::Scanned);
+        assert_eq!(classify_from_signals(&s, &AutoExtractOptions::balanced()).0, PageKind::Mixed);
 
         // Hybrid: real text + sub-page image (cases D/S).
         let mut s = sig();
@@ -827,6 +957,34 @@ mod tests {
         assert!(c >= 0.90);
     }
 
+    /// A scan with a vector stamp ("PAID") is mixed: the stamp's glyphs are
+    /// kept and merged with the OCR of the raster. Mixed was never returned,
+    /// so the stamp was dropped for OCR alone. An invisible OCR layer, or
+    /// garbled glyphs, do not make a page mixed.
+    #[test]
+    fn test_a_scan_with_visible_native_glyphs_is_mixed() {
+        let mut s = sig();
+        s.image_area_ratio = 0.97;
+        s.text_glyph_count = 4; // "PAID"
+        s.text_area_ratio = 0.01;
+        let (kind, _, reason) = classify_from_signals(&s, &AutoExtractOptions::balanced());
+        assert_eq!(kind, PageKind::Mixed);
+        assert_eq!(reason, ReasonCode::TextLayerBelowThreshold);
+
+        let mut invisible = s;
+        invisible.invisible_text_ratio = 1.0;
+        assert_eq!(
+            classify_from_signals(&invisible, &AutoExtractOptions::balanced()).0,
+            PageKind::Scanned
+        );
+        let mut garbled = s;
+        garbled.garbled_ratio = 0.9;
+        assert_eq!(
+            classify_from_signals(&garbled, &AutoExtractOptions::balanced()).0,
+            PageKind::Scanned
+        );
+    }
+
     #[test]
     fn cascade_keeps_good_ocr_sidecar_over_scan() {
         // Case C/C2: scan + usable invisible OCR text → keep the text.
@@ -839,23 +997,6 @@ mod tests {
             classify_from_signals(&s, &AutoExtractOptions::balanced()).0,
             PageKind::TextLayer
         );
-    }
-
-    #[test]
-    fn summary_is_aggregate_only_never_forced_mode() {
-        use PageKind::*;
-        assert_eq!(summarise(&[]), DocumentSummary::Empty);
-        assert_eq!(summarise(&[Empty, Empty]), DocumentSummary::Empty);
-        assert_eq!(
-            summarise(&[TextLayer, TextLayer, TextLayer, TextLayer, Empty]),
-            DocumentSummary::MostlyText
-        );
-        assert_eq!(
-            summarise(&[Scanned, Scanned, Scanned, Scanned]),
-            DocumentSummary::MostlyScanned
-        );
-        // Heterogeneous doc (case Q) stays Mixed — not forced.
-        assert_eq!(summarise(&[TextLayer, Scanned, ImageText, Scanned]), DocumentSummary::Mixed);
     }
 
 }

@@ -60,14 +60,14 @@
 //! > for spot colours."
 //!
 //! The four non-separable modes (`/Hue`, `/Saturation`, `/Color`,
-//! `/Luminosity`, §11.3.5.3) AND the two separable-but-non-white-
-//! preserving modes (`/Difference`, `/Exclusion`, §11.3.5.2 Note 2)
+//! `/Luminosity`, §11.3.5) AND the two separable-but-non-white-
+//! preserving modes (`/Difference`, `/Exclusion`, §11.3.5 Note 2)
 //! all trigger `/Normal` substitution on spot lanes. This is encoded
 //! by [`BlendModeClass`](crate::rendering::sidecar::BlendModeClass)
 //! below.
 //!
 //! Process lanes always honour the requested blend mode; for non-sep
-//! modes the §11.3.5.3 CMYK projection (complement `CMY → RGB`,
+//! modes the §11.3.5 CMYK projection (complement `CMY → RGB`,
 //! blend, complement back; `K = K_b` for Hue / Saturation / Color and
 //! `K = K_s` for Luminosity) applies. That math lives in the renderer
 //! (round 2 will wire it for the spot-aware paths); this module
@@ -108,7 +108,7 @@ use crate::object::Object;
 /// lanes always honour the requested mode regardless of class.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BlendModeClass {
-    /// Separable AND white-preserving. ISO 32000-1 §11.3.5.2: the
+    /// Separable AND white-preserving. ISO 32000-1 §11.3.5: the
     /// ten standard modes whose formula reduces to the source colour
     /// when the backdrop is white. Spot lanes apply the requested
     /// mode component-wise.
@@ -117,32 +117,18 @@ pub enum BlendModeClass {
     /// `/Darken`, `/Lighten`, `/ColorDodge`, `/ColorBurn`,
     /// `/HardLight`, `/SoftLight`.
     SeparableWhitePreserving,
-    /// Separable but NOT white-preserving. ISO 32000-1 §11.3.5.2
+    /// Separable but NOT white-preserving. ISO 32000-1 §11.3.5
     /// Note 2 names exactly two: `/Difference` and `/Exclusion`.
     /// Spot lanes substitute `/Normal` per §11.7.4.2.
     SeparableNonWhitePreserving,
-    /// Non-separable. ISO 32000-1 §11.3.5.3 lists exactly four:
+    /// Non-separable. ISO 32000-1 §11.3.5 lists exactly four:
     /// `/Hue`, `/Saturation`, `/Color`, `/Luminosity`. Their formulas
     /// project to 3-component RGB; on a CMYK blend space the CMY
     /// channels run through the projection and the K channel follows
-    /// the §11.3.5.3 rule (backdrop K for Hue/Saturation/Color,
+    /// the §11.3.5 rule (backdrop K for Hue/Saturation/Color,
     /// source K for Luminosity). Spot lanes substitute `/Normal` per
     /// §11.7.4.2.
     NonSeparable,
-}
-
-/// Process-lane dispatch under §11.7.4.2. The rule is one-line: the
-/// process lanes always honour the requested blend mode. The enum
-/// exists so the call site reads as "process_dispatch == UseRequested"
-/// (single variant today) and round 2's wiring can match on it without
-/// magic booleans.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ProcessBlendDispatch {
-    /// Run the requested PDF blend mode on the process lanes. For
-    /// separable modes this is component-wise per §11.3.5.2; for
-    /// non-separable modes this is the §11.3.5.3 RGB-projection with
-    /// the K-channel rule for CMYK blend spaces.
-    UseRequested,
 }
 
 /// Spot-lane dispatch under §11.7.4.2. Either "apply the requested
@@ -172,24 +158,16 @@ impl BlendModeClass {
     /// `pdf_blend_mode_to_skia` fallback in `src/rendering/mod.rs`.
     pub fn from_name(name: &str) -> Self {
         match name {
-            // ISO 32000-1 §11.3.5.2: ten separable modes; all
+            // ISO 32000-1 §11.3.5: ten separable modes; all
             // white-preserving except Difference and Exclusion (Note 2).
             "Normal" | "Multiply" | "Screen" | "Overlay" | "Darken" | "Lighten" | "ColorDodge"
             | "ColorBurn" | "HardLight" | "SoftLight" => Self::SeparableWhitePreserving,
             "Difference" | "Exclusion" => Self::SeparableNonWhitePreserving,
-            // ISO 32000-1 §11.3.5.3: four non-separable modes.
+            // ISO 32000-1 §11.3.5: four non-separable modes.
             "Hue" | "Saturation" | "Color" | "Luminosity" => Self::NonSeparable,
             // §11.6.3 fallback: unknown names render as /Normal.
             _ => Self::SeparableWhitePreserving,
         }
-    }
-
-    /// Process-lane dispatch decision. Always
-    /// [`ProcessBlendDispatch::UseRequested`] per §11.7.4.2: "the
-    /// current blend mode parameter … shall always apply to process
-    /// colorants".
-    pub fn process_dispatch(&self) -> ProcessBlendDispatch {
-        ProcessBlendDispatch::UseRequested
     }
 
     /// Spot-lane dispatch decision per §11.7.4.2.
@@ -213,7 +191,6 @@ impl BlendModeClass {
 // on each method because round 2 will wire these into the renderer's
 // hot path unconditionally; gating them on `test-support` now would
 // just be churn to undo.
-#[allow(dead_code)]
 /// Per-page CMYK + spot-ink compositing sidecar.
 ///
 /// Allocated once at the top of [`super::PageRenderer::render_page_with_options`]
@@ -254,7 +231,6 @@ pub(crate) struct CmykSidecar {
     spots: Vec<u8>,
 }
 
-#[allow(dead_code)]
 impl CmykSidecar {
     /// Allocate the sidecar for a page of `(width, height)` pixels
     /// and the given set of spot ink names.
@@ -347,70 +323,12 @@ impl CmykSidecar {
         &mut self.spots
     }
 
-    /// Decompose one of the four `DeviceCMYK` process plates from the
-    /// packed interleaved sidecar plane.
-    ///
-    /// ISO 32000-1 §10.5 (separated plate output) prescribes one
-    /// grayscale plate per ink whose pixel value equals the subtractive
-    /// tint of that ink at that pixel (0 = no ink, 255 = full tint).
-    /// The composite-then-separate workflow §11.7.3 + §11.7.4.2 mandate
-    /// arrives at the §10.5 plate by running the §11.4 compositing in
-    /// the process blend space first, then extracting per-ink lanes
-    /// from the composited buffer.
-    ///
-    /// `ink` is matched case-sensitively against the four process
-    /// colorant names "Cyan" / "Magenta" / "Yellow" / "Black". Any
-    /// other name returns `None`; spot inks go through
-    /// [`Self::spot_plate`].
-    ///
-    /// Returns a fresh `Vec<u8>` (length `w · h`) because the storage
-    /// layout interleaves the four process channels — the requested
-    /// channel's pixels are not contiguous in memory and a slice cannot
-    /// describe them. Callers wrap the buffer in their own per-plate
-    /// surface type and the allocation cost is one pass over `4 · w · h`
-    /// bytes regardless.
-    pub(crate) fn process_plate(&self, ink: &str) -> Option<Vec<u8>> {
-        let channel: usize = match ink {
-            "Cyan" => 0,
-            "Magenta" => 1,
-            "Yellow" => 2,
-            "Black" => 3,
-            _ => return None,
-        };
-        let (w, h) = self.dims;
-        let pixels = (w as usize) * (h as usize);
-        let mut out = Vec::with_capacity(pixels);
-        for px in 0..pixels {
-            out.push(self.cmyk[px * 4 + channel]);
-        }
-        Some(out)
-    }
-
-    /// Borrow the spot tint plane for a named spot ink, or `None` when
-    /// the ink was not in the active spot set surfaced by
-    /// [`discover_page_spot_inks`].
-    ///
-    /// ISO 32000-1 §8.6.6.3: a `Separation` / `DeviceN` colorant for
-    /// which the device has no plate falls back to the alternate
-    /// colour-space approximation on the visible composite; the
-    /// per-plate output (§10.5) drops the colorant. Returning `None`
-    /// here lets the separation entry point allocate an all-zero plate
-    /// per the spec's "no plate" semantic.
-    ///
-    /// Returns a borrowed slice (no allocation) because each spot
-    /// plane is stored as a contiguous `w · h` byte block — see the
-    /// layout note on [`Self`].
-    pub(crate) fn spot_plate(&self, ink: &str) -> Option<&[u8]> {
-        let idx = self.spot_index(ink)?;
-        self.spot_plane(idx)
-    }
-
     /// Overwrite the packed `(C, M, Y, K)` plane with `data`. Used by
     /// the knockout-group cumulative replay path to restore the
     /// group's initial backdrop state before composing each element so
     /// later paints compose against the backdrop rather than the
     /// accumulated paint from earlier elements
-    /// (ISO 32000-1 §11.4.6.2).
+    /// (ISO 32000-1 §11.4.6).
     ///
     /// Panics if `data.len() != self.cmyk.len()`. The caller is the
     /// knockout-group replay which snapshots the exact buffer before
@@ -422,7 +340,7 @@ impl CmykSidecar {
 
     /// Overwrite the spot plane stack with `data`. Companion to
     /// [`Self::restore_cmyk`] for the spot lanes inside a knockout
-    /// group's cumulative replay. ISO 32000-1 §11.3.3 + §11.4.6.2:
+    /// group's cumulative replay. ISO 32000-1 §11.3.3 + §11.4.6:
     /// "a single shape value and opacity value shall be maintained at
     /// each point in the computed group results; they shall apply to
     /// both process and spot colour components" — so the knockout's
@@ -508,13 +426,23 @@ pub(crate) fn discover_page_spot_inks(doc: &PdfDocument, page_index: usize) -> V
 pub(crate) fn page_declares_transparency(doc: &PdfDocument, resources: &Object) -> bool {
     let mut visited: std::collections::HashSet<crate::object::ObjectRef> =
         std::collections::HashSet::new();
-    resources_declare_transparency_or_overprint(doc, resources, &mut visited, 0, false)
+    resources_declare_transparency_or_overprint(
+        doc,
+        resources,
+        &mut visited,
+        0,
+        Signal::Transparency,
+    )
 }
 
 fn ext_g_states_signal_transparency_only(
     doc: &PdfDocument,
     ext_g_states: &HashMap<String, Object>,
 ) -> bool {
+    #[expect(
+        clippy::iter_over_hash_type,
+        reason = "answers whether any state qualifies"
+    )]
     for state in ext_g_states.values() {
         let state_resolved = match doc.resolve_object(state) {
             Ok(o) => o,
@@ -579,22 +507,91 @@ pub(crate) fn page_declares_transparency_or_overprint(
 ) -> bool {
     let mut visited: std::collections::HashSet<crate::object::ObjectRef> =
         std::collections::HashSet::new();
-    resources_declare_transparency_or_overprint(doc, resources, &mut visited, 0, true)
+    resources_declare_transparency_or_overprint(
+        doc,
+        resources,
+        &mut visited,
+        0,
+        Signal::TransparencyOrOverprint,
+    )
+}
+
+/// Whether the page, or a form XObject it draws, sets a blend mode other
+/// than Normal. Such a page is painted onto a transparent page group and
+/// composited onto its background afterwards (§11.4.7): a blend mode over
+/// bare page then blends with nothing, as the page group is isolated, not
+/// with the paper. Patterns and annotation appearances are not walked.
+pub(crate) fn page_declares_blend_mode(doc: &PdfDocument, resources: &Object) -> bool {
+    let mut visited: std::collections::HashSet<crate::object::ObjectRef> =
+        std::collections::HashSet::new();
+    resources_declare_transparency_or_overprint(doc, resources, &mut visited, 0, Signal::BlendMode)
+}
+
+fn ext_g_states_set_a_blend_mode(
+    doc: &PdfDocument,
+    ext_g_states: &HashMap<String, Object>,
+) -> bool {
+    #[expect(
+        clippy::iter_over_hash_type,
+        reason = "answers whether any state qualifies"
+    )]
+    for state in ext_g_states.values() {
+        let Ok(resolved) = doc.resolve_object(state) else {
+            continue;
+        };
+        if let Some(bm_raw) = resolved.as_dict().and_then(|d| d.get("BM")) {
+            let bm = doc
+                .resolve_object(bm_raw)
+                .unwrap_or_else(|_| bm_raw.clone());
+            if bm_is_non_normal(&bm) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Maximum form-XObject resource recursion depth used by the detection
-/// helpers. Mirrors `MAX_FORM_XOBJECT_DEPTH` over in the renderer's
-/// content-walker; bounds at well above any realistic legitimate
-/// nesting so the depth cap is purely a backstop against adversarial
-/// /Resources cycles that escape the `visited` set.
+/// helpers.
+///
+/// **This mirrors nothing.** The comment here used to claim correspondence
+/// with a MAX_FORM_XOBJECT_DEPTH "over in the renderer's content-walker" —
+/// deliberately written without backticks, because no such constant exists
+/// anywhere in the crate, and the caps it implied agreement with do not agree
+///. The three real ones are:
+///
+/// | constant | value |
+/// |---|---:|
+/// | `MAX_XOBJECT_DEPTH` (`extractors/text.rs`) | 32 |
+/// | `MAX_FORM_DEPTH` (`rendering/page_renderer.rs`) | 16 |
+/// | `MAX_DETECTION_RECURSION` (here) | 32 |
+///
+/// They answer different questions and are not required to match: this one
+/// walks `/Resources` looking for a transparency or overprint declaration and
+/// paints nothing, so it is purely a backstop against adversarial `/Resources`
+/// cycles that escape the `visited` set, and can sit well above any legitimate
+/// nesting. `MAX_FORM_DEPTH` bounds actual painting. The extractor's cap was
+/// raised from 10 to 32 under an earlier report, where a text/render disagreement about
+/// nesting depth *was* a defect.
 const MAX_DETECTION_RECURSION: u32 = 32;
+
+/// Which declarations [`resources_declare_transparency_or_overprint`] looks for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Signal {
+    /// Transparency of any kind, or overprint.
+    TransparencyOrOverprint,
+    /// Transparency of any kind.
+    Transparency,
+    /// A blend mode other than Normal.
+    BlendMode,
+}
 
 fn resources_declare_transparency_or_overprint(
     doc: &PdfDocument,
     resources: &Object,
     visited: &mut std::collections::HashSet<crate::object::ObjectRef>,
     depth: u32,
-    include_overprint: bool,
+    signal: Signal,
 ) -> bool {
     if depth >= MAX_DETECTION_RECURSION {
         return false;
@@ -607,10 +604,14 @@ fn resources_declare_transparency_or_overprint(
     if let Some(ext_gs_obj) = res_dict.get("ExtGState") {
         if let Ok(ext_gs_resolved) = doc.resolve_object(ext_gs_obj) {
             if let Some(ext_g_states) = ext_gs_resolved.as_dict() {
-                let hit = if include_overprint {
-                    ext_g_states_signal_transparency(doc, ext_g_states)
-                } else {
-                    ext_g_states_signal_transparency_only(doc, ext_g_states)
+                let hit = match signal {
+                    Signal::TransparencyOrOverprint => {
+                        ext_g_states_signal_transparency(doc, ext_g_states)
+                    },
+                    Signal::Transparency => {
+                        ext_g_states_signal_transparency_only(doc, ext_g_states)
+                    },
+                    Signal::BlendMode => ext_g_states_set_a_blend_mode(doc, ext_g_states),
                 };
                 if hit {
                     return true;
@@ -622,6 +623,10 @@ fn resources_declare_transparency_or_overprint(
     if let Some(xobj_obj) = res_dict.get("XObject") {
         if let Ok(xobj_resolved) = doc.resolve_object(xobj_obj) {
             if let Some(xobj_dict) = xobj_resolved.as_dict() {
+                #[expect(
+                    clippy::iter_over_hash_type,
+                    reason = "answers whether any XObject qualifies"
+                )]
                 for raw in xobj_dict.values() {
                     // Skip XObjects we've already inspected at this
                     // scope: indirect refs are deduplicated by
@@ -646,7 +651,9 @@ fn resources_declare_transparency_or_overprint(
                     // §11.4.5 Form XObject: declaring its own /Group
                     // dict — or carrying an /SMask entry — is a
                     // direct transparency trigger.
-                    if dict.contains_key("Group") || dict.contains_key("SMask") {
+                    if !matches!(signal, Signal::BlendMode)
+                        && (dict.contains_key("Group") || dict.contains_key("SMask"))
+                    {
                         return true;
                     }
                     // §11.4.5 + §11.6.5.2: a Form XObject may also
@@ -667,7 +674,7 @@ fn resources_declare_transparency_or_overprint(
                         &form_res,
                         visited,
                         depth + 1,
-                        include_overprint,
+                        signal,
                     ) {
                         return true;
                     }
@@ -683,6 +690,10 @@ fn ext_g_states_signal_transparency(
     doc: &PdfDocument,
     ext_g_states: &HashMap<String, Object>,
 ) -> bool {
+    #[expect(
+        clippy::iter_over_hash_type,
+        reason = "answers whether any state qualifies"
+    )]
     for state in ext_g_states.values() {
         let state_resolved = match doc.resolve_object(state) {
             Ok(o) => o,
@@ -767,13 +778,14 @@ fn bm_is_non_normal(bm: &Object) -> bool {
 }
 
 /// True when `name` is one of the standard blend-mode names ISO 32000-1
-/// §11.3.5 enumerates (separable §11.3.5.2 or non-separable §11.3.5.3).
+/// §11.3.5 enumerates (separable §11.3.5 or non-separable §11.3.5).
 /// `/Normal` counts as recognised. Unknown names are NOT recognised and
 /// trigger the §11.6.3 fallback at the call site.
 pub(crate) fn is_recognised_mode(name: &str) -> bool {
     matches!(
         name,
         "Normal"
+            | "Compatible"
             | "Multiply"
             | "Screen"
             | "Overlay"
@@ -798,13 +810,38 @@ fn is_non_normal_mode(name: &str) -> bool {
     is_recognised_mode(name) && name != "Normal"
 }
 
-/// Evaluate the §11.3.5.2 separable blend function `B(c_b, c_s)` for
+/// The blend `B(Cb, Cs)` of two CMYK colours (§11.3.4-§11.3.5): a subtractive
+/// space's components are complemented before the blend function and back
+/// after; a non-separable mode blends the complemented C, M, Y as RGB and
+/// takes K from the backdrop (from the source for Luminosity).
+pub(crate) fn blend_cmyk(mode: &str, b: [f32; 4], s: [f32; 4]) -> [f32; 4] {
+    if let Some(nonsep) = crate::rendering::pdf_blend_mode_is_nonseparable(mode) {
+        let (r, g, bl) = crate::rendering::blend_nonsep::blend_rgb(
+            nonsep,
+            (1.0 - b[0], 1.0 - b[1], 1.0 - b[2]),
+            (1.0 - s[0], 1.0 - s[1], 1.0 - s[2]),
+        );
+        let k = if matches!(nonsep, crate::rendering::blend_nonsep::NonSeparableBlend::Luminosity) {
+            s[3]
+        } else {
+            b[3]
+        };
+        return [1.0 - r, 1.0 - g, 1.0 - bl, k];
+    }
+    let mut out = [0.0; 4];
+    for i in 0..4 {
+        out[i] = 1.0 - separable_blend(mode, 1.0 - b[i], 1.0 - s[i]);
+    }
+    out
+}
+
+/// Evaluate the §11.3.5 separable blend function `B(c_b, c_s)` for
 /// one component. The PDF spec defines colour components as additive
 /// values in `[0, 1]`. For SUBTRACTIVE-tint sidecar lanes (CMYK, spot),
 /// the call site converts subtractive tint `t` to additive `1 - t`
 /// before evaluating, then converts back. This helper does not do that
 /// conversion — it operates on whatever component representation the
-/// caller passes in, per ISO 32000-1 §11.3.5.2 Table 136.
+/// caller passes in, per ISO 32000-1 §11.3.5 Table 136.
 ///
 /// Returns `c_s` unchanged when `mode` is not recognised (the §11.6.3
 /// "unknown name → Normal" fallback), and returns `c_s` for `/Normal`.
@@ -812,12 +849,12 @@ fn is_non_normal_mode(name: &str) -> bool {
 /// Non-separable modes (`/Hue`, `/Saturation`, `/Color`, `/Luminosity`)
 /// return `c_s` here because they cannot be evaluated component-wise —
 /// the caller must dispatch on the BlendModeClass and route non-sep
-/// modes through the §11.3.5.3 RGB projection helper. Spot lanes never
+/// modes through the §11.3.5 RGB projection helper. Spot lanes never
 /// reach the non-sep formulas under §11.7.4.2 (the BM is substituted
 /// to /Normal before this function is called) so the spot mirror's
 /// non-sep return is unreachable in practice.
 pub(crate) fn separable_blend(mode: &str, c_b: f32, c_s: f32) -> f32 {
-    // ISO 32000-1 §11.3.5.2 Table 136.
+    // ISO 32000-1 §11.3.5 Table 136.
     let c_b = c_b.clamp(0.0, 1.0);
     let c_s = c_s.clamp(0.0, 1.0);
     match mode {
@@ -830,15 +867,24 @@ pub(crate) fn separable_blend(mode: &str, c_b: f32, c_s: f32) -> f32 {
         },
         "Darken" => c_b.min(c_s),
         "Lighten" => c_b.max(c_s),
+        // ISO 32000-2 §11.3.5.2 corrected Table 136 at the corners: a
+        // backdrop of 0 dodges to 0 and one of 1 burns to 1 whatever the
+        // source, where 32000-1 gave 1 and 0. The RGB render path (the W3C
+        // compositing modes), pdf.js and MuPDF all compute the corrected
+        // form; this path follows it so the two render paths agree.
         "ColorDodge" => {
-            if c_s >= 1.0 {
+            if c_b <= 0.0 {
+                0.0
+            } else if c_s >= 1.0 {
                 1.0
             } else {
                 (c_b / (1.0 - c_s)).min(1.0)
             }
         },
         "ColorBurn" => {
-            if c_s <= 0.0 {
+            if c_b >= 1.0 {
+                1.0
+            } else if c_s <= 0.0 {
                 0.0
             } else {
                 1.0 - ((1.0 - c_b) / c_s).min(1.0)
@@ -868,7 +914,7 @@ fn hard_light_component(c_b: f32, c_s: f32) -> f32 {
 }
 
 fn soft_light_component(c_b: f32, c_s: f32) -> f32 {
-    // §11.3.5.2 Table 136 SoftLight: piecewise on c_s.
+    // §11.3.5 Table 136 SoftLight: piecewise on c_s.
     if c_s <= 0.5 {
         c_b - (1.0 - 2.0 * c_s) * c_b * (1.0 - c_b)
     } else {
@@ -1092,7 +1138,7 @@ fn process_names_if_valid_prefix(
 ///    Table 149 row 3, handled by the `SeparationOrDeviceN` class),
 ///  - DeviceN with a `/Process /ColorSpace` whose array form is neither
 ///    `/ICCBased` (N=1/3/4) nor `/Cal*` (the latter falls through to
-///    the §10.3.5 RGB inverse). Real PDFs use the four device-family
+///    the §10.3.4 RGB inverse). Real PDFs use the four device-family
 ///    names and `/ICCBased` overwhelmingly; the rare CalRGB/CalGray
 ///    cases keep the existing fallback path.
 ///  - DeviceN with a `/Process /Components` entry that is not present
@@ -1102,7 +1148,7 @@ fn process_names_if_valid_prefix(
 /// `/Process /ColorSpace [/ICCBased <stream>]` with N=4 takes the
 /// source tints as destination CMYK directly per §8.6.6.5's "natural
 /// form" wording. N=3 and N=1 follow the same shape as the named
-/// `/DeviceRGB` / `/DeviceGray` arms (§10.3.5 inverse). The
+/// `/DeviceRGB` / `/DeviceGray` arms (§10.3.4 inverse). The
 /// alternate reading — round-tripping through the embedded profile's
 /// CMM into sRGB and then back to destination CMYK via §10.3.5 — is
 /// declined as lossy (it destroys K) and qcms 0.3.0 does not support
@@ -1162,11 +1208,11 @@ pub(crate) fn extract_process_paint_cmyk(
     // §8.6.6.5 mandates that /Components names appear in /Names as a
     // leading prefix; a name absent from /Names violates the spec and
     // is unspecified reader behaviour. Round 5 fails closed (returns
-    // None, the call site falls through to the §10.3.5 RGB inverse)
+    // None, the call site falls through to the §10.3.4 RGB inverse)
     // and emits a log warning so downstream tooling can flag the
     // malformed source. The matching gap constant is
     // HONEST_GAP_DEVICEN_PROCESS_MISMATCHED_NAMES in
-    // `tests/test_46_round5_devicen_process_polish.rs`.
+    // `tests/test_separation_devicen_process_overprint.rs`.
     let mut proc_tints: Vec<f32> = Vec::with_capacity(proc_components.len());
     for c in proc_components {
         let name = c.as_name()?;
@@ -1174,7 +1220,7 @@ pub(crate) fn extract_process_paint_cmyk(
             log::warn!(
                 "DeviceN /Process /Components entry {:?} is not present in /Names; \
                  source violates ISO 32000-1 §8.6.6.5 ('leading prefix' requirement). \
-                 Falling through to the §10.3.5 RGB-inverse path. See \
+                 Falling through to the §10.3.4 RGB-inverse path. See \
                  HONEST_GAP_DEVICEN_PROCESS_MISMATCHED_NAMES.",
                 name
             );
@@ -1204,7 +1250,7 @@ pub(crate) fn extract_process_paint_cmyk(
                 Some((proc_tints[0], proc_tints[1], proc_tints[2], proc_tints[3]))
             },
             "DeviceRGB" | "RGB" => {
-                // §10.3.5 additive-clamp inverse: C = 1-R, M = 1-G,
+                // §10.3.4 additive-clamp inverse: C = 1-R, M = 1-G,
                 // Y = 1-B, K = 0. Per §8.6.6.5 the process tints are
                 // stored in their natural (additive) form for RGB,
                 // matching §10.3.5's input convention.
@@ -1251,7 +1297,7 @@ pub(crate) fn extract_process_paint_cmyk(
     //
     // N=3 (ICCBased RGB) and N=1 (ICCBased Gray) process colour
     // spaces follow the analogous device-family paths: tints in the
-    // profile's source space are converted by §10.3.5 (R→C=1-R for
+    // profile's source space are converted by §10.3.4 (R→C=1-R for
     // N=3; G→K=1-G for N=1). The embedded profile's tone-curve
     // adjustments are NOT applied because the round-5 reading
     // accepts tints as natural-form — exactly the spec text. This is
@@ -1353,7 +1399,7 @@ pub(crate) fn extract_process_paint_cmyk(
 ///     bytes (identity retarget — no conversion needed).
 ///
 /// The three-state HONEST_GAP_DEVICEN_PROCESS_ICC_PROFILE_MISMATCH
-/// matrix in `tests/test_46_round5_devicen_process_polish.rs`
+/// matrix in `tests/test_separation_devicen_process_overprint.rs`
 /// documents which state each (backend, profile-mismatch) tuple
 /// resolves to.
 fn try_retarget_cmyk_via_embedded_profile(
@@ -1568,6 +1614,12 @@ pub(crate) fn initial_colour_for_space(
             spot_inks: Vec::new(),
         },
         "ICCBased" => {
+            // Table 66 (`docs/spec/pdf.md:10521`): "N shall be 1, 3, or 4."
+            // Any other value is malformed and is treated like an absent
+            // /N — read as three components — rather than sized: this
+            // vector was `vec![0.0; n]` for whatever `n` the file declared,
+            // and `/N 9223372036854775807` is a capacity-overflow panic
+            // from a forty-byte dictionary.
             let n = arr
                 .get(1)
                 .map(deref)
@@ -1575,12 +1627,23 @@ pub(crate) fn initial_colour_for_space(
                 .and_then(Object::as_dict)
                 .and_then(|d| d.get("N"))
                 .and_then(Object::as_integer)
+                .and_then(|n| {
+                    if matches!(n, 1 | 3 | 4) {
+                        Some(n)
+                    } else {
+                        log::warn!(
+                            "ICCBased /N {n} is outside Table 66's 1, 3 or 4; reading the \
+                             space as three components for its initial colour"
+                        );
+                        None
+                    }
+                })
                 .unwrap_or(3);
             // §8.6.8: ICCBased initial colour is all-zeros unless the
             // /Range entry clamps. We assume 0.0 is in-range (the
             // common case); a custom /Range that excludes 0 is rare
             // and the rasteriser will clamp downstream anyway.
-            let components = vec![0.0_f32; n.max(1) as usize];
+            let components = vec![0.0_f32; n as usize];
             let cmyk = if n == 4 {
                 Some((0.0, 0.0, 0.0, 0.0))
             } else {
@@ -1707,6 +1770,18 @@ pub(crate) fn initial_colour_for_space(
 mod tests {
     use super::*;
 
+    /// ISO 32000-2 Table 136 corners, as the RGB path computes them: a black
+    /// backdrop dodges to black and a white one burns to white.
+    #[test]
+    fn test_dodge_and_burn_corners_follow_32000_2() {
+        assert_eq!(separable_blend("ColorDodge", 0.0, 1.0), 0.0);
+        assert_eq!(separable_blend("ColorDodge", 0.5, 1.0), 1.0);
+        assert_eq!(separable_blend("ColorDodge", 0.25, 0.5), 0.5);
+        assert_eq!(separable_blend("ColorBurn", 1.0, 0.0), 1.0);
+        assert_eq!(separable_blend("ColorBurn", 0.5, 0.0), 0.0);
+        assert_eq!(separable_blend("ColorBurn", 0.75, 0.5), 0.5);
+    }
+
     #[test]
     fn classify_normal_is_separable_white_preserving() {
         assert_eq!(BlendModeClass::from_name("Normal"), BlendModeClass::SeparableWhitePreserving);
@@ -1755,18 +1830,6 @@ mod tests {
     }
 
     #[test]
-    fn process_dispatch_is_identity_for_every_class() {
-        // §11.7.4.2: process lanes always honour the requested BM.
-        for class in &[
-            BlendModeClass::SeparableWhitePreserving,
-            BlendModeClass::SeparableNonWhitePreserving,
-            BlendModeClass::NonSeparable,
-        ] {
-            assert_eq!(class.process_dispatch(), ProcessBlendDispatch::UseRequested);
-        }
-    }
-
-    #[test]
     fn sidecar_allocates_cmyk_and_spot_planes() {
         let s = CmykSidecar::new(10, 5, vec!["PMS 185 C".into(), "Dieline".into()]);
         assert_eq!(s.dims(), (10, 5));
@@ -1790,56 +1853,10 @@ mod tests {
         assert!(s.spot_plane(0).is_none());
     }
 
-    /// `process_plate` decomposes the four `DeviceCMYK` channels from
-    /// the interleaved `(C, M, Y, K)` plane. ISO 32000-1 §10.5: the
-    /// plate's pixel value equals the subtractive tint of that ink at
-    /// the pixel. Probe pins per-channel extraction with a synthetic
-    /// interleaved fill.
-    #[test]
-    fn sidecar_process_plate_extracts_named_channel() {
-        let mut s = CmykSidecar::new(2, 2, vec![]);
-        // Pixel 0: C=10, M=20, Y=30, K=40
-        // Pixel 1: C=50, M=60, Y=70, K=80
-        // Pixel 2: C=90, M=100, Y=110, K=120
-        // Pixel 3: C=130, M=140, Y=150, K=160
-        let plane = s.cmyk_mut();
-        for (i, v) in plane.iter_mut().enumerate() {
-            *v = (i + 10) as u8;
-        }
-        assert_eq!(
-            s.process_plate("Cyan").unwrap(),
-            vec![10, 14, 18, 22],
-            "Cyan = byte 0 of every interleaved quad starting at 10, +4 per pixel"
-        );
-        assert_eq!(s.process_plate("Magenta").unwrap(), vec![11, 15, 19, 23]);
-        assert_eq!(s.process_plate("Yellow").unwrap(), vec![12, 16, 20, 24]);
-        assert_eq!(s.process_plate("Black").unwrap(), vec![13, 17, 21, 25]);
-        // Unknown / spot name returns None — spot inks go through
-        // spot_plate.
-        assert!(s.process_plate("PANTONE 185 C").is_none());
-        assert!(s.process_plate("cyan").is_none(), "case-sensitive");
-    }
-
-    /// `spot_plate` borrows the requested spot lane by name. Returns
-    /// `None` when the ink was not in the discovered spot set.
-    #[test]
-    fn sidecar_spot_plate_returns_named_lane() {
-        let mut s = CmykSidecar::new(3, 1, vec!["InkA".into(), "InkB".into()]);
-        let plane_a = s.spot_plane_mut(0).unwrap();
-        plane_a.copy_from_slice(&[10, 20, 30]);
-        let plane_b = s.spot_plane_mut(1).unwrap();
-        plane_b.copy_from_slice(&[40, 50, 60]);
-        assert_eq!(s.spot_plate("InkA").unwrap(), &[10, 20, 30]);
-        assert_eq!(s.spot_plate("InkB").unwrap(), &[40, 50, 60]);
-        // Not-discovered → None (the §8.6.6.3 "no plate" semantic at
-        // the caller).
-        assert!(s.spot_plate("InkC").is_none());
-    }
-
     /// `restore_cmyk` and `restore_spots` overwrite the sidecar's
     /// process and spot buffers. Used by the knockout-group cumulative
     /// replay to reset lane state to the group's backdrop between
-    /// element compositions (ISO 32000-1 §11.4.6.2).
+    /// element compositions (ISO 32000-1 §11.4.6).
     #[test]
     fn sidecar_restore_cmyk_and_spots_overwrites_buffers() {
         let mut s = CmykSidecar::new(2, 1, vec!["InkA".into()]);
@@ -2248,6 +2265,31 @@ mod tests {
              `/CA 6 0 R` and recognise the resolved Real(0.7) < 1.0 \
              as transparent."
         );
+    }
+
+    #[test]
+    fn test_blend_mode_detection_sees_only_a_non_normal_blend_mode() {
+        let declares = |inner: &str, extras: &[&str]| {
+            let (doc, resources) = build_doc_with_resources_and_objs(inner, extras);
+            page_declares_blend_mode(&doc, &resources)
+        };
+        assert!(declares("/ExtGState << /T << /BM /Difference >> >>", &[]));
+        assert!(declares("/ExtGState << /T << /BM [/Screen /Normal] >> >>", &[]));
+        assert!(declares(
+            "/ExtGState << /T << /BM 6 0 R >> >>",
+            &["6 0 obj\n/Multiply\nendobj\n"]
+        ));
+        assert!(!declares("/ExtGState << /T << /BM /Normal /ca 0.5 >> >>", &[]));
+        // A transparency group alone sets no blend mode.
+        assert!(!declares(
+            "/XObject << /G 6 0 R >>",
+            &["6 0 obj\n<< /Subtype /Form /BBox [0 0 1 1] /Group << /S /Transparency >> /Length 0 >>\nstream\n\nendstream\nendobj\n"]
+        ));
+        // A form that sets one inside does.
+        assert!(declares(
+            "/XObject << /G 6 0 R >>",
+            &["6 0 obj\n<< /Subtype /Form /BBox [0 0 1 1] /Resources << /ExtGState << /D << /BM /Darken >> >> >> /Length 0 >>\nstream\n\nendstream\nendobj\n"]
+        ));
     }
 
     #[test]

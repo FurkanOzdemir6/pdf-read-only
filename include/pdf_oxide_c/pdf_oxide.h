@@ -12,8 +12,9 @@ extern "C" {
 typedef struct PdfDocument PdfDocument;
 
 /*
- * error_code: 0 ok, 1 invalid argument, 2 I/O, 3 damaged file, 4 extraction
- * failed, 5 internal error (a caught panic too), 8 unsupported.
+ * error_code: 0 ok, 1 invalid argument or a password is needed (see
+ * pdf_document_is_encrypted), 2 I/O, 3 damaged file, 4 extraction failed,
+ * 5 internal error (a caught panic too), 8 unsupported.
  */
 PdfDocument *pdf_document_open_from_bytes(const uint8_t *data, uintptr_t len, int32_t *error_code);
 bool pdf_document_is_encrypted(const PdfDocument *handle);

@@ -3,9 +3,9 @@
 //! This module provides the `PathContent` type for representing
 //! vector graphics in PDFs.
 
-use crate::extractors::text::ArtifactType;
 use crate::geometry::Rect;
-use crate::layout::Color;
+use crate::model::ArtifactType;
+use crate::model::Color;
 
 /// Vector path content that can be extracted from or written to a PDF.
 ///
@@ -33,12 +33,21 @@ pub struct PathContent {
     /// line solid.
     #[serde(default)]
     pub dash_pattern: Option<(Vec<f32>, f32)>,
+    /// Miter limit (§8.4.3.5): the longest miter, as a ratio of the line
+    /// width, before a miter join is drawn bevelled. Default 10.
+    #[serde(default)]
+    pub miter_limit: f32,
+    /// Whether the path is filled by the even-odd rule (`f*`, `B*`, `b*`)
+    /// rather than the nonzero winding rule (§8.5.3.3). Only meaningful
+    /// when the path is filled.
+    #[serde(default)]
+    pub even_odd_fill: bool,
     /// Optional 2D affine transform in PDF row order `[a b c d e f]`.
     /// When set, the path is wrapped in `q ... cm ... Q` on emission
     /// so graphics-state stays scoped. Populated by
     /// `FluentPageBuilder::{rotated, scaled, translated, with_transform}`
     /// closures — v0.3.39 (text-only) extended here to cover paths.
-    /// #393 Bundle A-2 follow-up.
+    /// Bundle A-2 follow-up.
     #[serde(default)]
     pub matrix: Option<[f32; 6]>,
     /// Reading order index
@@ -61,6 +70,11 @@ pub struct PathContent {
     /// (Marked Content).
     #[serde(default)]
     pub layer: Option<String>,
+    /// The clipping region in force when the path was painted (§8.5.4), as
+    /// the box of the clipping paths in the space of `bbox`; `None` where
+    /// nothing clipped. `PdfDocument::extract_paths` applies it.
+    #[serde(skip)]
+    pub clip_box: Option<Rect>,
 }
 
 impl PathContent {
@@ -75,10 +89,13 @@ impl PathContent {
             line_cap: LineCap::Butt,
             line_join: LineJoin::Miter,
             dash_pattern: None,
+            miter_limit: 10.0,
+            even_odd_fill: false,
             matrix: None,
             reading_order: None,
             artifact_type: None,
             layer: None,
+            clip_box: None,
         }
     }
 
@@ -94,48 +111,14 @@ impl PathContent {
             line_cap: LineCap::Butt,
             line_join: LineJoin::Miter,
             dash_pattern: None,
+            miter_limit: 10.0,
+            even_odd_fill: false,
             matrix: None,
             reading_order: None,
             artifact_type: None,
             layer: None,
+            clip_box: None,
         }
-    }
-
-    /// Set stroke color.
-    pub fn with_stroke(mut self, color: Color) -> Self {
-        self.stroke_color = Some(color);
-        self
-    }
-
-    /// Set fill color.
-    pub fn with_fill(mut self, color: Color) -> Self {
-        self.fill_color = Some(color);
-        self
-    }
-
-    /// Set stroke width.
-    pub fn with_stroke_width(mut self, width: f32) -> Self {
-        self.stroke_width = width;
-        self
-    }
-
-    /// Set reading order.
-    pub fn with_reading_order(mut self, order: usize) -> Self {
-        self.reading_order = Some(order);
-        self
-    }
-
-    /// Set the Optional Content Group (PDF "layer") name. Used by
-    /// `PathExtractor` while walking the content stream to attach the
-    /// active OCG name to each extracted path.
-    pub fn with_layer(mut self, layer: impl Into<String>) -> Self {
-        self.layer = Some(layer.into());
-        self
-    }
-
-    /// Add a path operation.
-    pub fn push(&mut self, op: PathOperation) {
-        self.operations.push(op);
     }
 
     /// Check if this path has a stroke.
@@ -257,17 +240,6 @@ impl PathContent {
         self.bbox.width.abs() < tolerance && rendered.height.abs() >= rendered.width.abs()
     }
 
-    /// Check if this path's bounding box is nearly touching another (v0.3.16).
-    pub fn is_nearly_touching(&self, other: &Rect, tolerance: f32) -> bool {
-        let expanded = Rect::new(
-            self.bbox.x - tolerance,
-            self.bbox.y - tolerance,
-            self.bbox.width + 2.0 * tolerance,
-            self.bbox.height + 2.0 * tolerance,
-        );
-        expanded.intersects(other)
-    }
-
     /// Check if this path represents a single rectangle (v0.3.14).
     ///
     /// A path is a rectangle if it has exactly 1 operation: Rectangle,
@@ -309,6 +281,128 @@ impl PathContent {
         false
     }
 
+    /// The straight pieces of a path of several subpaths with no curves: one
+    /// path per rule (a segment on the axes, of a stroked path) and per box (a
+    /// rectangle, or a closed four-sided subpath on the axes), each with its
+    /// own box and this path's paint; a diagonal segment, hatching or a plot,
+    /// gives none. A stroke paints every subpath of its path (ISO
+    /// 32000-1:2008 §8.5.2), so a table's rules drawn as one path of many
+    /// `m … l` pairs are the same rules as one stroke each; read whole, the
+    /// path's box is the table's, neither a line nor a box of one cell.
+    /// `None` for a path of one subpath or one with a curve.
+    pub fn straight_pieces(&self) -> Option<Vec<PathContent>> {
+        let starts = self
+            .operations
+            .iter()
+            .filter(|op| matches!(op, PathOperation::MoveTo(..) | PathOperation::Rectangle(..)))
+            .count();
+        if starts < 2
+            || self
+                .operations
+                .iter()
+                .any(|op| matches!(op, PathOperation::CurveTo(..)))
+        {
+            return None;
+        }
+        // The paint, copied once: a piece is this path without its
+        // operations (copying them per piece made a long path quadratic).
+        let mut template = self.clone();
+        template.operations = Vec::new();
+        let piece = |ops: Vec<PathOperation>, bbox: Rect| PathContent {
+            bbox,
+            operations: ops,
+            ..template.clone()
+        };
+        // A path of more pieces than any table draws is a drawing; it stays
+        // whole rather than flooding the rule search.
+        if self.operations.len() > MAX_STRAIGHT_PIECES {
+            return None;
+        }
+        // Subpaths as point lists, and whether each was closed.
+        let mut subpaths: Vec<(Vec<(f32, f32)>, bool)> = Vec::new();
+        let mut rects: Vec<(f32, f32, f32, f32)> = Vec::new();
+        for op in &self.operations {
+            match *op {
+                PathOperation::MoveTo(x, y) => subpaths.push((vec![(x, y)], false)),
+                PathOperation::LineTo(x, y) => match subpaths.last_mut() {
+                    Some((points, false)) => points.push((x, y)),
+                    _ => subpaths.push((vec![(x, y)], false)),
+                },
+                PathOperation::ClosePath => {
+                    if let Some(last) = subpaths.last_mut() {
+                        last.1 = true;
+                    }
+                },
+                PathOperation::Rectangle(x, y, w, h) => rects.push((x, y, w, h)),
+                PathOperation::CurveTo(..) => return None,
+            }
+        }
+        const AXIS: f32 = 0.5;
+        let axis =
+            |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).abs() <= AXIS || (a.1 - b.1).abs() <= AXIS;
+        let mut out = Vec::new();
+        for (x, y, w, h) in rects {
+            let bbox = Rect::new(x.min(x + w), y.min(y + h), w.abs(), h.abs());
+            out.push(piece(vec![PathOperation::Rectangle(x, y, w, h)], bbox));
+        }
+        let filled = self.fill_color.is_some() && self.stroke_color.is_none();
+        for (mut points, closed) in subpaths {
+            if closed && points.first() != points.last() {
+                let first = points[0];
+                points.push(first);
+            }
+            if points.first() == points.last() && points.len() > 1 {
+                points.pop();
+            }
+            // A closed subpath of four sides on the axes is a box.
+            let as_box = points.len() == 4
+                && (closed || filled)
+                && (0..4).all(|i| axis(points[i], points[(i + 1) % 4]));
+            if as_box {
+                let (x0, x1) = points
+                    .iter()
+                    .fold((f32::MAX, f32::MIN), |(a, b), p| (a.min(p.0), b.max(p.0)));
+                let (y0, y1) = points
+                    .iter()
+                    .fold((f32::MAX, f32::MIN), |(a, b), p| (a.min(p.1), b.max(p.1)));
+                out.push(piece(
+                    vec![PathOperation::Rectangle(x0, y0, x1 - x0, y1 - y0)],
+                    Rect::new(x0, y0, x1 - x0, y1 - y0),
+                ));
+                continue;
+            }
+            // A fill draws areas, not rules; a stroke draws its segments on
+            // the axes as rules (a diagonal is hatching or a plot, no rule).
+            if filled {
+                continue;
+            }
+            let mut segments: Vec<((f32, f32), (f32, f32))> =
+                points.windows(2).map(|w| (w[0], w[1])).collect();
+            if closed && points.len() > 2 {
+                segments.push((points[points.len() - 1], points[0]));
+            }
+            for (p0, p1) in segments {
+                if p0 == p1 || !axis(p0, p1) {
+                    continue;
+                }
+                let bbox = Rect::new(
+                    p0.0.min(p1.0),
+                    p0.1.min(p1.1),
+                    (p1.0 - p0.0).abs(),
+                    (p1.1 - p0.1).abs(),
+                );
+                out.push(piece(
+                    vec![
+                        PathOperation::MoveTo(p0.0, p0.1),
+                        PathOperation::LineTo(p1.0, p1.1),
+                    ],
+                    bbox,
+                ));
+            }
+        }
+        (out.len() >= 2).then_some(out)
+    }
+
     /// Check if this path is "box-like" or "line-like" based on its dimensions (v0.3.16).
     /// This is a fuzzy heuristic for table detection.
     ///
@@ -348,11 +442,7 @@ impl PathContent {
         // as before.
         let w = self.bbox.width.abs();
         let h = self.bbox.height.abs();
-        if w > 5.0 && h > 5.0 && w < 1000.0 && h < 1000.0 {
-            return true;
-        }
-
-        false
+        w > 5.0 && h > 5.0 && w < 1000.0 && h < 1000.0
     }
 
     // === Convenience Constructors ===
@@ -367,216 +457,6 @@ impl PathContent {
     pub fn line(x1: f32, y1: f32, x2: f32, y2: f32) -> Self {
         let ops = vec![PathOperation::MoveTo(x1, y1), PathOperation::LineTo(x2, y2)];
         Self::from_operations(ops)
-    }
-
-    /// Create a rectangle path.
-    ///
-    /// # Example
-    ///
-    /// ```ignore
-    /// let rect = PathContent::rect(10.0, 10.0, 100.0, 50.0);
-    /// ```
-    pub fn rect(x: f32, y: f32, width: f32, height: f32) -> Self {
-        let ops = vec![PathOperation::Rectangle(x, y, width, height)];
-        Self::from_operations(ops)
-    }
-
-    /// Create an approximate circle path using Bezier curves.
-    ///
-    /// Uses 4 cubic Bezier curves to approximate a circle.
-    /// The approximation uses the constant k = 0.5522847498 for control points.
-    ///
-    /// # Example
-    ///
-    /// ```ignore
-    /// let circle = PathContent::circle(100.0, 100.0, 50.0);
-    /// ```
-    pub fn circle(cx: f32, cy: f32, radius: f32) -> Self {
-        // Magic constant for approximating a quarter circle with a cubic Bezier
-        // k = 4 * (sqrt(2) - 1) / 3 ≈ 0.5522847498
-        const K: f32 = 0.552_284_8;
-        let k = radius * K;
-
-        let ops = vec![
-            // Start at top
-            PathOperation::MoveTo(cx, cy + radius),
-            // Top-right quadrant
-            PathOperation::CurveTo(cx + k, cy + radius, cx + radius, cy + k, cx + radius, cy),
-            // Bottom-right quadrant
-            PathOperation::CurveTo(cx + radius, cy - k, cx + k, cy - radius, cx, cy - radius),
-            // Bottom-left quadrant
-            PathOperation::CurveTo(cx - k, cy - radius, cx - radius, cy - k, cx - radius, cy),
-            // Top-left quadrant
-            PathOperation::CurveTo(cx - radius, cy + k, cx - k, cy + radius, cx, cy + radius),
-            PathOperation::ClosePath,
-        ];
-        Self::from_operations(ops)
-    }
-
-    /// Create a rounded rectangle path.
-    ///
-    /// # Arguments
-    ///
-    /// * `x` - X coordinate of the bottom-left corner
-    /// * `y` - Y coordinate of the bottom-left corner
-    /// * `width` - Width of the rectangle
-    /// * `height` - Height of the rectangle
-    /// * `radius` - Corner radius (clamped to min(width, height) / 2)
-    ///
-    /// # Example
-    ///
-    /// ```ignore
-    /// let rounded = PathContent::rounded_rect(10.0, 10.0, 100.0, 50.0, 5.0);
-    /// ```
-    pub fn rounded_rect(x: f32, y: f32, width: f32, height: f32, radius: f32) -> Self {
-        // Clamp radius to maximum valid value
-        let max_radius = width.min(height) / 2.0;
-        let r = radius.min(max_radius).max(0.0);
-
-        if r <= 0.0 {
-            return Self::rect(x, y, width, height);
-        }
-
-        // Magic constant for approximating a quarter circle with a cubic Bezier
-        const K: f32 = 0.552_284_8;
-        let k = r * K;
-
-        let x_right = x + width;
-        let y_top = y + height;
-
-        let ops = vec![
-            // Start at bottom-left corner, right of curve
-            PathOperation::MoveTo(x + r, y),
-            // Bottom edge
-            PathOperation::LineTo(x_right - r, y),
-            // Bottom-right corner curve
-            PathOperation::CurveTo(x_right - r + k, y, x_right, y + r - k, x_right, y + r),
-            // Right edge
-            PathOperation::LineTo(x_right, y_top - r),
-            // Top-right corner curve
-            PathOperation::CurveTo(
-                x_right,
-                y_top - r + k,
-                x_right - r + k,
-                y_top,
-                x_right - r,
-                y_top,
-            ),
-            // Top edge
-            PathOperation::LineTo(x + r, y_top),
-            // Top-left corner curve
-            PathOperation::CurveTo(x + r - k, y_top, x, y_top - r + k, x, y_top - r),
-            // Left edge
-            PathOperation::LineTo(x, y + r),
-            // Bottom-left corner curve
-            PathOperation::CurveTo(x, y + r - k, x + r - k, y, x + r, y),
-            PathOperation::ClosePath,
-        ];
-        Self::from_operations(ops)
-    }
-
-    /// Flatten this path into polylines — one `Vec<(x, y)>` per subpath.
-    ///
-    /// Straight segments (`MoveTo`/`LineTo`) pass through unchanged; cubic
-    /// Béziers (`CurveTo`) are adaptively subdivided so the resulting polyline
-    /// stays within `tolerance` of the true curve. A `Rectangle` becomes its
-    /// own closed 5-point subpath, and `ClosePath` appends the subpath's start
-    /// point. A new subpath begins at every `MoveTo` (and every `Rectangle`).
-    ///
-    /// `tolerance` is expressed in the same coordinate space as the path's own
-    /// points, and the returned points are in that space verbatim. For paths
-    /// from [`crate::document::PdfDocument::extract_paths`] that is the page's
-    /// default user space (PDF points, y-up), with any content-stream `cm` and
-    /// Form-XObject `/Matrix` transforms already folded in — so a path drawn
-    /// under a scaling transform is returned (and flattened) at its final
-    /// on-page size, and no tolerance rescaling is needed. It is *not* device or
-    /// pixel space: page `/Rotate` and rendering DPI are not applied. Smaller
-    /// values yield more, finer points. A non-positive or non-finite tolerance
-    /// is floored to a small epsilon so subdivision always terminates.
-    ///
-    /// This is intended for consumers that need sampled coordinates rather than
-    /// drawing operators — e.g. digitising chart/ECG/CAD traces from vector PDFs.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use pdf_oxide::elements::{PathContent, PathOperation};
-    ///
-    /// let path = PathContent::from_operations(vec![
-    ///     PathOperation::MoveTo(0.0, 0.0),
-    ///     PathOperation::CurveTo(0.0, 10.0, 10.0, 10.0, 10.0, 0.0),
-    /// ]);
-    /// let subpaths = path.to_points(0.25);
-    /// assert_eq!(subpaths.len(), 1);
-    /// assert_eq!(subpaths[0][0], (0.0, 0.0)); // starts at P0
-    /// ```
-    pub fn to_points(&self, tolerance: f32) -> Vec<Vec<(f32, f32)>> {
-        // A non-finite or non-positive tolerance would make the flatness test
-        // never pass, recursing to the depth cap on every curve. Floor it.
-        let tol = if tolerance.is_finite() && tolerance > 0.0 {
-            tolerance
-        } else {
-            FLATTEN_TOLERANCE_FLOOR
-        };
-
-        let mut subpaths: Vec<Vec<(f32, f32)>> = Vec::new();
-        let mut current: Vec<(f32, f32)> = Vec::new();
-        let mut pos = (0.0_f32, 0.0_f32);
-        let mut start = (0.0_f32, 0.0_f32);
-
-        for op in &self.operations {
-            match *op {
-                PathOperation::MoveTo(x, y) => {
-                    // `m` begins a new subpath; a consecutive `m` overrides the
-                    // previous one with "no vestige" (§8.5.2, Table 59), which
-                    // flush_subpath honours by dropping the lone start point.
-                    flush_subpath(&mut current, &mut subpaths);
-                    pos = (x, y);
-                    start = pos;
-                    current.push(pos);
-                },
-                PathOperation::LineTo(x, y) => {
-                    // A segment with no open subpath (e.g. right after `re`/`h`,
-                    // or a malformed leading `l`) starts at the current point.
-                    if current.is_empty() {
-                        start = pos;
-                        current.push(pos);
-                    }
-                    pos = (x, y);
-                    current.push(pos);
-                },
-                PathOperation::CurveTo(c1x, c1y, c2x, c2y, ex, ey) => {
-                    if current.is_empty() {
-                        start = pos;
-                        current.push(pos);
-                    }
-                    flatten_cubic(pos, (c1x, c1y), (c2x, c2y), (ex, ey), tol, 0, &mut current);
-                    pos = (ex, ey);
-                },
-                PathOperation::Rectangle(x, y, w, h) => {
-                    flush_subpath(&mut current, &mut subpaths);
-                    // `re` is a complete closed subpath equivalent to
-                    // `x y m / (x+w) y l / (x+w) (y+h) l / x (y+h) l / h`
-                    // (§8.5.2, Table 59). The current point afterwards is (x, y).
-                    subpaths.push(vec![(x, y), (x + w, y), (x + w, y + h), (x, y + h), (x, y)]);
-                    pos = (x, y);
-                    start = pos;
-                },
-                PathOperation::ClosePath => {
-                    // `h` appends a segment back to the subpath start and
-                    // terminates the subpath; a following segment begins a new
-                    // one (§8.5.2, Table 59). On an already-closed/empty subpath
-                    // it does nothing.
-                    if !current.is_empty() {
-                        current.push(start);
-                        flush_subpath(&mut current, &mut subpaths);
-                        pos = start;
-                    }
-                },
-            }
-        }
-        flush_subpath(&mut current, &mut subpaths);
-        subpaths
     }
 
     /// Compute bounding box from path operations.
@@ -620,79 +500,10 @@ impl PathContent {
     }
 }
 
-/// Minimum flattening tolerance (path units) used by [`PathContent::to_points`]
-/// when given a non-positive or non-finite value, so subdivision terminates.
-const FLATTEN_TOLERANCE_FLOOR: f32 = 1e-3;
-
-/// Hard recursion-depth backstop for adaptive cubic subdivision. The flatness
-/// test halts long before this in practice; it only guards pathological input.
-const FLATTEN_MAX_DEPTH: u8 = 24;
-
-/// Move a finished subpath from `current` into `out`, discarding it if it has
-/// fewer than two points. A lone point is a subpath that adds no segment and
-/// paints nothing (§8.5.2: construction operators place no marks), e.g. a
-/// trailing `m` or the first of two consecutive `m` operators ("no vestige").
-fn flush_subpath(current: &mut Vec<(f32, f32)>, out: &mut Vec<Vec<(f32, f32)>>) {
-    if current.len() >= 2 {
-        out.push(std::mem::take(current));
-    } else {
-        current.clear();
-    }
-}
-
-/// Adaptively subdivide a cubic Bézier (`p0`→`p3`, controls `p1`,`p2`),
-/// appending flattened vertices to `out`. The start point `p0` is assumed to
-/// already be the last element of `out`, so only intermediate vertices and the
-/// endpoint `p3` are pushed.
-fn flatten_cubic(
-    p0: (f32, f32),
-    p1: (f32, f32),
-    p2: (f32, f32),
-    p3: (f32, f32),
-    tol: f32,
-    depth: u8,
-    out: &mut Vec<(f32, f32)>,
-) {
-    // The curve lies inside the convex hull of its control points; since p0 and
-    // p3 are on the chord, the curve's deviation from the chord is bounded by
-    // the larger control-point offset. When that is within `tol`, a single
-    // straight segment is a good-enough approximation.
-    if depth >= FLATTEN_MAX_DEPTH || cubic_is_flat(p0, p1, p2, p3, tol) {
-        out.push(p3);
-        return;
-    }
-    // de Casteljau split at t = 0.5; the split point lies on the true curve.
-    let p01 = midpoint(p0, p1);
-    let p12 = midpoint(p1, p2);
-    let p23 = midpoint(p2, p3);
-    let p012 = midpoint(p01, p12);
-    let p123 = midpoint(p12, p23);
-    let mid = midpoint(p012, p123);
-    flatten_cubic(p0, p01, p012, mid, tol, depth + 1, out);
-    flatten_cubic(mid, p123, p23, p3, tol, depth + 1, out);
-}
-
-fn midpoint(a: (f32, f32), b: (f32, f32)) -> (f32, f32) {
-    ((a.0 + b.0) * 0.5, (a.1 + b.1) * 0.5)
-}
-
-/// True when both control points lie within `tol` of the chord `p0`→`p3`.
-fn cubic_is_flat(p0: (f32, f32), p1: (f32, f32), p2: (f32, f32), p3: (f32, f32), tol: f32) -> bool {
-    dist_point_to_segment(p1, p0, p3).max(dist_point_to_segment(p2, p0, p3)) <= tol
-}
-
-/// Shortest distance from point `p` to the line segment `a`→`b`.
-fn dist_point_to_segment(p: (f32, f32), a: (f32, f32), b: (f32, f32)) -> f32 {
-    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
-    let len2 = dx * dx + dy * dy;
-    if len2 == 0.0 {
-        // Degenerate chord (a == b): distance to the single point.
-        return ((p.0 - a.0).powi(2) + (p.1 - a.1).powi(2)).sqrt();
-    }
-    let t = (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / len2).clamp(0.0, 1.0);
-    let (cx, cy) = (a.0 + t * dx, a.1 + t * dy);
-    ((p.0 - cx).powi(2) + (p.1 - cy).powi(2)).sqrt()
-}
+/// The most operations a path may have and still be split into its straight
+/// pieces for table detection ([`PathContent::straight_pieces`]); a table's
+/// grid drawn as one path stays far under it.
+const MAX_STRAIGHT_PIECES: usize = 20_000;
 
 impl Default for PathContent {
     fn default() -> Self {
@@ -705,10 +516,13 @@ impl Default for PathContent {
             line_cap: LineCap::Butt,
             line_join: LineJoin::Miter,
             dash_pattern: None,
+            miter_limit: 10.0,
+            even_odd_fill: false,
             matrix: None,
             reading_order: None,
             artifact_type: None,
             layer: None,
+            clip_box: None,
         }
     }
 }
@@ -756,18 +570,79 @@ pub enum LineJoin {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
+    /// Rules drawn as one path of several `m … l` subpaths come apart into
+    /// one line each; a single subpath and a curved path stay whole.
     #[test]
-    fn test_path_content_creation() {
-        let path = PathContent::new(Rect::new(0.0, 0.0, 100.0, 100.0))
-            .with_stroke(Color::black())
-            .with_stroke_width(2.0);
-
-        assert!(path.has_stroke());
-        assert!(!path.has_fill());
-        assert_eq!(path.stroke_width, 2.0);
+    fn test_a_path_of_several_straight_subpaths_comes_apart_into_its_pieces() {
+        let mut grid = PathContent::line(0.0, 0.0, 100.0, 0.0);
+        grid.operations = vec![
+            PathOperation::MoveTo(0.0, 0.0),
+            PathOperation::LineTo(100.0, 0.0),
+            PathOperation::MoveTo(0.0, 20.0),
+            PathOperation::LineTo(100.0, 20.0),
+            PathOperation::MoveTo(50.0, 0.0),
+            PathOperation::LineTo(50.0, 20.0),
+        ];
+        grid.bbox = Rect::new(0.0, 0.0, 100.0, 20.0);
+        let pieces = grid.straight_pieces().expect("three rules");
+        assert_eq!(pieces.len(), 3);
+        assert!(pieces[0].is_horizontal_line(1.0) && pieces[1].is_horizontal_line(1.0));
+        assert!(pieces[2].is_vertical_line(1.0));
+        assert_eq!(pieces[2].bbox, Rect::new(50.0, 0.0, 0.0, 20.0));
+        assert!(PathContent::line(0.0, 0.0, 10.0, 0.0)
+            .straight_pieces()
+            .is_none());
+        let mut curved = grid.clone();
+        curved
+            .operations
+            .push(PathOperation::CurveTo(0.0, 0.0, 1.0, 1.0, 2.0, 2.0));
+        assert!(curved.straight_pieces().is_none());
+        // Diagonal segments are no rules; filled quads are boxes.
+        let mut hatch = grid.clone();
+        hatch.operations = vec![
+            PathOperation::MoveTo(0.0, 0.0),
+            PathOperation::LineTo(10.0, 10.0),
+            PathOperation::MoveTo(10.0, 0.0),
+            PathOperation::LineTo(20.0, 10.0),
+            PathOperation::MoveTo(0.0, 30.0),
+            PathOperation::LineTo(40.0, 30.0),
+        ];
+        let rules = hatch.straight_pieces();
+        assert!(rules.is_none(), "one rule is not several pieces: {rules:?}");
+        let mut shading = grid.clone();
+        shading.stroke_color = None;
+        shading.fill_color = Some(crate::model::Color::black());
+        shading.operations = vec![
+            PathOperation::MoveTo(0.0, 0.0),
+            PathOperation::LineTo(50.0, 0.0),
+            PathOperation::LineTo(50.0, 12.0),
+            PathOperation::LineTo(0.0, 12.0),
+            PathOperation::ClosePath,
+            PathOperation::MoveTo(60.0, 0.0),
+            PathOperation::LineTo(90.0, 0.0),
+            PathOperation::LineTo(90.0, 12.0),
+            PathOperation::LineTo(60.0, 12.0),
+            PathOperation::ClosePath,
+        ];
+        let boxes = shading.straight_pieces().expect("two boxes");
+        assert_eq!(boxes.len(), 2);
+        assert!(boxes.iter().all(|b| b.is_rectangle()));
+        assert_eq!(boxes[1].bbox, Rect::new(60.0, 0.0, 30.0, 12.0));
+        // A path of more segments than any table draws stays whole.
+        let mut drawing = grid.clone();
+        drawing.operations = (0..=MAX_STRAIGHT_PIECES)
+            .map(|i| {
+                if i % 2 == 0 {
+                    PathOperation::MoveTo(i as f32, 0.0)
+                } else {
+                    PathOperation::LineTo(i as f32, 5.0)
+                }
+            })
+            .collect();
+        assert!(drawing.straight_pieces().is_none());
     }
+
+    use super::*;
 
     #[test]
     fn test_path_from_operations() {
@@ -788,15 +663,6 @@ mod tests {
     }
 
     #[test]
-    fn test_path_with_fill() {
-        let path = PathContent::new(Rect::new(0.0, 0.0, 100.0, 100.0))
-            .with_fill(Color::new(1.0, 0.0, 0.0));
-
-        assert!(path.has_fill());
-        assert!(path.has_stroke()); // Default has stroke
-    }
-
-    #[test]
     fn test_compute_bbox_from_rectangle() {
         let ops = vec![PathOperation::Rectangle(20.0, 30.0, 100.0, 50.0)];
         let path = PathContent::from_operations(ops);
@@ -807,7 +673,7 @@ mod tests {
         assert_eq!(path.bbox.height, 50.0);
     }
 
-    // === to_points (issue #147) ===
+    // === to_points ===
 
     /// Ground-truth cubic Bézier evaluation, used to validate flattening.
     fn cubic_at(
@@ -829,227 +695,4 @@ mod tests {
         (x, y)
     }
 
-    /// Shortest distance from a point to a polyline (min over its segments),
-    /// reusing the production segment-distance helper.
-    fn dist_to_polyline(p: (f32, f32), poly: &[(f32, f32)]) -> f32 {
-        poly.windows(2)
-            .map(|s| dist_point_to_segment(p, s[0], s[1]))
-            .fold(f32::MAX, f32::min)
-    }
-
-    #[test]
-    fn test_to_points_straight_line_passthrough() {
-        let path = PathContent::from_operations(vec![
-            PathOperation::MoveTo(10.0, 10.0),
-            PathOperation::LineTo(100.0, 40.0),
-        ]);
-        let pts = path.to_points(0.5);
-        assert_eq!(pts, vec![vec![(10.0, 10.0), (100.0, 40.0)]]);
-    }
-
-    #[test]
-    fn test_to_points_curve_endpoints_preserved() {
-        let path = PathContent::from_operations(vec![
-            PathOperation::MoveTo(0.0, 0.0),
-            PathOperation::CurveTo(0.0, 100.0, 100.0, 100.0, 100.0, 0.0),
-        ]);
-        let sub = &path.to_points(0.1)[0];
-        assert_eq!(sub.first().copied(), Some((0.0, 0.0)), "must start at P0");
-        let last = sub.last().copied().unwrap();
-        assert!(
-            (last.0 - 100.0).abs() < 1e-3 && (last.1 - 0.0).abs() < 1e-3,
-            "must end at P3, got {last:?}"
-        );
-    }
-
-    #[test]
-    fn test_to_points_curve_within_tolerance() {
-        let p0 = (0.0, 0.0);
-        let p1 = (0.0, 100.0);
-        let p2 = (100.0, 100.0);
-        let p3 = (100.0, 0.0);
-        let tol = 0.5;
-        let path = PathContent::from_operations(vec![
-            PathOperation::MoveTo(p0.0, p0.1),
-            PathOperation::CurveTo(p1.0, p1.1, p2.0, p2.1, p3.0, p3.1),
-        ]);
-        let poly = &path.to_points(tol)[0];
-        // Every point on the true curve must lie within `tol` of the polyline.
-        for i in 0..=200 {
-            let t = i as f32 / 200.0;
-            let truth = cubic_at(p0, p1, p2, p3, t);
-            let d = dist_to_polyline(truth, poly);
-            assert!(d <= tol + 1e-3, "curve point at t={t} is {d} from polyline (tol={tol})");
-        }
-    }
-
-    #[test]
-    fn test_to_points_tolerance_monotonic() {
-        let path = PathContent::from_operations(vec![
-            PathOperation::MoveTo(0.0, 0.0),
-            PathOperation::CurveTo(0.0, 100.0, 100.0, 100.0, 100.0, 0.0),
-        ]);
-        let coarse = path.to_points(10.0)[0].len();
-        let fine = path.to_points(0.05)[0].len();
-        assert!(
-            fine >= coarse,
-            "finer tolerance must not reduce point count ({fine} < {coarse})"
-        );
-        assert!(fine > 2, "fine flattening must densify the curve, got {fine}");
-    }
-
-    #[test]
-    fn test_to_points_rectangle_is_closed_subpath() {
-        let path =
-            PathContent::from_operations(vec![PathOperation::Rectangle(10.0, 20.0, 30.0, 40.0)]);
-        let pts = path.to_points(1.0);
-        assert_eq!(
-            pts,
-            vec![vec![
-                (10.0, 20.0),
-                (40.0, 20.0),
-                (40.0, 60.0),
-                (10.0, 60.0),
-                (10.0, 20.0)
-            ]]
-        );
-    }
-
-    #[test]
-    fn test_to_points_segment_after_rectangle_continues_from_current_point() {
-        // Per PDF §8.5.2 the current point after `re` is the rectangle's
-        // lower-left; a following segment continues from there as a new subpath.
-        let path = PathContent::from_operations(vec![
-            PathOperation::Rectangle(0.0, 0.0, 10.0, 10.0),
-            PathOperation::LineTo(20.0, 20.0),
-        ]);
-        let pts = path.to_points(1.0);
-        assert_eq!(pts.len(), 2);
-        assert_eq!(
-            pts[0],
-            vec![
-                (0.0, 0.0),
-                (10.0, 0.0),
-                (10.0, 10.0),
-                (0.0, 10.0),
-                (0.0, 0.0)
-            ]
-        );
-        assert_eq!(pts[1], vec![(0.0, 0.0), (20.0, 20.0)]);
-    }
-
-    #[test]
-    fn test_to_points_closepath_appends_start() {
-        let path = PathContent::from_operations(vec![
-            PathOperation::MoveTo(0.0, 0.0),
-            PathOperation::LineTo(10.0, 0.0),
-            PathOperation::LineTo(10.0, 10.0),
-            PathOperation::ClosePath,
-        ]);
-        assert_eq!(
-            path.to_points(1.0),
-            vec![vec![(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 0.0)]]
-        );
-    }
-
-    #[test]
-    fn test_to_points_closepath_terminates_subpath() {
-        // Per §8.5.2 Table 59, `h` terminates the subpath; a following segment
-        // begins a NEW subpath (seeded from the subpath start = current point),
-        // rather than extending the closed loop.
-        let path = PathContent::from_operations(vec![
-            PathOperation::MoveTo(0.0, 0.0),
-            PathOperation::LineTo(10.0, 0.0),
-            PathOperation::ClosePath,
-            PathOperation::LineTo(5.0, 5.0),
-        ]);
-        let pts = path.to_points(1.0);
-        assert_eq!(pts.len(), 2, "h must terminate the subpath");
-        assert_eq!(pts[0], vec![(0.0, 0.0), (10.0, 0.0), (0.0, 0.0)]);
-        assert_eq!(pts[1], vec![(0.0, 0.0), (5.0, 5.0)]);
-    }
-
-    #[test]
-    fn test_to_points_consecutive_moveto_leaves_no_vestige() {
-        // Per §8.5.2 Table 59, a consecutive `m` overrides the previous one with
-        // no vestige; the orphaned start point must not appear as a subpath.
-        let path = PathContent::from_operations(vec![
-            PathOperation::MoveTo(1.0, 1.0),
-            PathOperation::MoveTo(2.0, 2.0),
-            PathOperation::LineTo(3.0, 3.0),
-        ]);
-        assert_eq!(path.to_points(1.0), vec![vec![(2.0, 2.0), (3.0, 3.0)]]);
-    }
-
-    #[test]
-    fn test_to_points_lone_moveto_is_dropped() {
-        // A subpath that adds no segment paints nothing and yields no polyline.
-        let path = PathContent::from_operations(vec![PathOperation::MoveTo(5.0, 5.0)]);
-        assert!(path.to_points(1.0).is_empty());
-    }
-
-    #[test]
-    fn test_to_points_multiple_subpaths() {
-        let path = PathContent::from_operations(vec![
-            PathOperation::MoveTo(0.0, 0.0),
-            PathOperation::LineTo(1.0, 0.0),
-            PathOperation::MoveTo(5.0, 5.0),
-            PathOperation::LineTo(6.0, 5.0),
-        ]);
-        assert_eq!(
-            path.to_points(1.0),
-            vec![vec![(0.0, 0.0), (1.0, 0.0)], vec![(5.0, 5.0), (6.0, 5.0)]]
-        );
-    }
-
-    #[test]
-    fn test_to_points_empty() {
-        let path = PathContent::from_operations(vec![]);
-        assert!(path.to_points(1.0).is_empty());
-    }
-
-    #[test]
-    fn test_to_points_nonpositive_tolerance_terminates() {
-        let path = PathContent::from_operations(vec![
-            PathOperation::MoveTo(0.0, 0.0),
-            PathOperation::CurveTo(0.0, 100.0, 100.0, 100.0, 100.0, 0.0),
-        ]);
-        for tol in [0.0, -1.0, f32::NAN] {
-            let pts = path.to_points(tol);
-            assert_eq!(pts.len(), 1);
-            let n = pts[0].len();
-            assert!((2..100_000).contains(&n), "tol={tol} produced {n} points (expected bounded)");
-            assert!(pts[0].iter().all(|(x, y)| x.is_finite() && y.is_finite()));
-        }
-    }
-
-    #[test]
-    fn test_to_points_curve_starts_at_current_point() {
-        // The curve's implicit P0 is the current point (here the LineTo endpoint),
-        // not the path origin. Guards against using the wrong start point.
-        let path = PathContent::from_operations(vec![
-            PathOperation::MoveTo(0.0, 0.0),
-            PathOperation::LineTo(50.0, 0.0),
-            PathOperation::CurveTo(60.0, 20.0, 70.0, 20.0, 80.0, 0.0),
-        ]);
-        let sub = &path.to_points(0.5)[0];
-        assert_eq!(sub[0], (0.0, 0.0));
-        assert_eq!(sub[1], (50.0, 0.0));
-        // First flattened curve vertex departs from the LineTo endpoint (50,0),
-        // so it must sit to its right (x > 50), never back near the origin.
-        assert!(sub[2].0 > 50.0, "curve did not start at current point; sub[2]={:?}", sub[2]);
-        assert!((sub.last().unwrap().0 - 80.0).abs() < 1e-3);
-    }
-
-    #[test]
-    fn test_to_points_degenerate_curve() {
-        // All control points coincide: a zero-length curve must not subdivide forever.
-        let path = PathContent::from_operations(vec![
-            PathOperation::MoveTo(5.0, 5.0),
-            PathOperation::CurveTo(5.0, 5.0, 5.0, 5.0, 5.0, 5.0),
-        ]);
-        let sub = &path.to_points(0.1)[0];
-        assert!(sub.len() < 10, "degenerate curve over-subdivided: {} points", sub.len());
-        assert!(sub.iter().all(|&p| p == (5.0, 5.0)));
-    }
 }

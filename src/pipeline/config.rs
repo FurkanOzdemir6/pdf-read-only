@@ -6,6 +6,10 @@
 //! - SpacingConfig
 //! - ConversionOptions
 
+// The presets and defaults below still fill the two deprecated spacing
+// fields of `TextPipelineConfig` (kept until 0.4.0).
+#![allow(deprecated)]
+
 /// Logging detail level for extraction pipeline.
 ///
 /// Controls the verbosity of logging output during text extraction.
@@ -25,7 +29,8 @@ pub enum LogLevel {
     Trace,
 }
 
-
+impl LogLevel {
+}
 
 /// Word boundary detection mode for TJ array processing.
 ///
@@ -52,10 +57,18 @@ pub enum WordBoundaryMode {
 /// and provides a single configuration point for the entire pipeline.
 #[derive(Debug, Clone)]
 pub struct TextPipelineConfig {
-    /// Spacing configuration for span merging
+    /// Spacing configuration for span merging. Not read.
+    #[deprecated(
+        since = "0.3.79",
+        note = "no pipeline stage reads it: the word space between two runs is decided by each surface's bar in `pipeline::converters::word_space_bar`, so setting it has no effect; removal is planned for 0.4.0"
+    )]
     pub spacing: SpacingConfig,
 
-    /// TJ offset threshold configuration
+    /// TJ offset threshold configuration. Not read.
+    #[deprecated(
+        since = "0.3.79",
+        note = "no pipeline stage reads it: TJ offsets are judged while the content stream is read, by `TextExtractionConfig` (or an `ExtractionProfile`), so setting it has no effect; removal is planned for 0.4.0"
+    )]
     pub tj_threshold: TjThresholdConfig,
 
     /// Reading order strategy to use
@@ -93,6 +106,9 @@ impl Default for TextPipelineConfig {
     }
 }
 
+impl TextPipelineConfig {
+
+}
 
 #[cfg(test)]
 mod tests {
@@ -127,15 +143,19 @@ mod tests {
 
 /// Configuration for geometric spacing decisions.
 ///
-/// Controls how gaps between text spans are interpreted.
+/// Read by nothing: see the deprecation note.
 #[derive(Debug, Clone, Copy)]
+#[deprecated(
+    since = "0.3.79",
+    note = "no pipeline stage reads it: the word space between two runs is decided by each surface's bar in `pipeline::converters::word_space_bar`, so setting it has no effect; removal is planned for 0.4.0"
+)]
 pub struct SpacingConfig {
     /// Word margin as ratio of character size.
     ///
     /// If the gap between spans is less than this ratio times the average
     /// character width, they are considered part of the same word.
     ///
-    /// Default: 0.1 (pdfplumber default)
+    /// Default: 0.1
     pub word_margin: f32,
 }
 
@@ -147,13 +167,17 @@ impl Default for SpacingConfig {
 
 /// Configuration for TJ offset threshold.
 ///
-/// Controls how TJ array offsets are interpreted for word boundary detection.
+/// Read by nothing: see the deprecation note.
 #[derive(Debug, Clone)]
+#[deprecated(
+    since = "0.3.79",
+    note = "no pipeline stage reads it: TJ offsets are judged while the content stream is read, by `TextExtractionConfig` (or an `ExtractionProfile`), so setting it has no effect; removal is planned for 0.4.0"
+)]
 pub struct TjThresholdConfig {
     /// Static threshold for TJ offsets (in text space units).
     ///
     /// Offsets more negative than this value indicate a word boundary.
-    /// Default: -120.0 (pdfplumber default)
+    /// Default: -120.0
     pub space_insertion_threshold: f32,
 
     /// Whether to use adaptive threshold based on font metrics.
@@ -234,6 +258,27 @@ pub enum ReadingOrderStrategyType {
     Simple,
 }
 
+/// An image of the page, written in the output format (a Markdown image or
+/// an HTML `<img>`), with the box it covers on the page.
+///
+/// Each conversion places the images on its own, from this list that it does
+/// not change: before a line that begins a paragraph below the image, in the
+/// image's column; an image with no such place is written after the text.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct PageImage {
+    /// The page-space box the image covers: left, bottom, right, top.
+    pub bbox: (f32, f32, f32, f32),
+    /// The image as the output format writes it.
+    pub rendered: String,
+    /// The reading order of the run it is written before, once a conversion
+    /// has planned it; `None` writes it after the text.
+    pub(crate) anchor: Option<usize>,
+}
+
+impl PageImage {
+}
+
 /// Output formatting configuration.
 #[derive(Debug, Clone)]
 pub struct OutputConfig {
@@ -308,6 +353,43 @@ pub struct OutputConfig {
     /// Default: true (backward compatibility; see
     /// [`crate::converters::ConversionOptions::include_artifacts`]).
     pub include_artifacts: bool,
+
+    /// The size, in points, most of the document's characters are set in,
+    /// when the converter knows it (see `PdfDocument::document_body_font_size`).
+    /// A body below the 9 pt the page-level heading base ignores is the
+    /// heading base itself: otherwise a small-print document's headings are
+    /// the only text the page measures, and none of them is a heading.
+    pub document_body_font_size: Option<f32>,
+
+    /// The page's outline entries (ISO 32000-1 §12.3.3): each title in the
+    /// normalised form `crate::outline::normalize_outline_title` gives, with
+    /// its heading level (the entry's depth plus one) and the top of the view
+    /// its destination shows (`NAN` when it names none). The one copy of a
+    /// title nearest that position is a heading of that level; the document
+    /// says so. `None` when the document has no outline or the page no entry.
+    pub outline_headings: Option<std::sync::Arc<Vec<(String, u8, f32)>>>,
+
+    /// The vertical extent of the page, bottom and top, which the margins
+    /// (running heads and feet) are told from the body by.
+    pub page_extent: Option<(f32, f32)>,
+
+    /// The page's images, written for the output format, to be set at their
+    /// reading position among the page's text; a converter writes the ones it
+    /// finds no place for after the page's text.
+    pub page_images: Option<std::sync::Arc<Vec<PageImage>>>,
+
+    /// Whether the document declares its hyphens: in Tagged PDF a word
+    /// division is a soft hyphen (U+00AD) and a U+002D is a real hyphen
+    /// (ISO 32000-1 §14.8.2.2.3), so a line ending in U+002D is joined to
+    /// the next with the hyphen kept. Set by the document when it is marked
+    /// (`/MarkInfo /Marked true`, `/Suspects` not true).
+    pub hyphens_declared: bool,
+
+    /// The hyphenated words the document draws with the hyphen mid-line,
+    /// lowercased (`single-pass`): a line-end hyphen that forms one of them is
+    /// part of the word and kept, any other is a wrap marker. Set by the
+    /// document when it converts a page; `None` reads the page's own spans.
+    pub hyphenated_words: Option<std::sync::Arc<std::collections::HashSet<String>>>,
 }
 
 impl Default for OutputConfig {
@@ -322,6 +404,12 @@ impl Default for OutputConfig {
             embed_images: true,
             include_form_fields: true,
             include_artifacts: true,
+            document_body_font_size: None,
+            outline_headings: None,
+            page_images: None,
+            page_extent: None,
+            hyphens_declared: false,
+            hyphenated_words: None,
         }
     }
 }

@@ -14,8 +14,6 @@
 //! Downstream consumers can also implement [`CryptoProvider`] for
 //! HSM/PKCS#11 backends, sovereign-jurisdiction algorithms (GOST,
 //! SM2/3/4), or hardware-rooted Cloud KMS providers.
-//!
-//! Tracking issue: <https://github.com/yfedoseev/pdf_oxide/issues/236>.
 
 mod active;
 mod error;
@@ -25,14 +23,16 @@ mod rust_provider;
 mod types;
 
 pub use active::{
-    active, active_policy,    record_algorithm_use,       };
-pub use error::{  Error, };
+    active, active_policy,  record_algorithm_use,
+};
+pub use error::Error;
 pub use policy::{
-    AlgorithmId, AlgorithmUse,            };
-pub use provider::{
-     Hasher,    };
+    AlgorithmId, AlgorithmUse,
+};
+pub use provider::Hasher;
 pub use types::{
-    AesKeySize,   HashAlgorithm, Padding,      };
+    AesKeySize, HashAlgorithm, Padding,
+};
 
 #[cfg(test)]
 mod tests {

@@ -34,13 +34,69 @@
 //! # }
 //! ```
 
+pub mod options_json;
 pub mod text_post_processor;
 pub mod whitespace;
 
-
+// Re-export main types
 // Re-export BoldMarkerBehavior from pipeline config (single source of truth)
 pub use crate::pipeline::config::BoldMarkerBehavior;
 
+/// Which tables the Markdown and HTML converters look for on a page.
+///
+/// A table is found from a tagged PDF's structure tree (ISO 32000-1:2008
+/// §14.8.4.3), from the rules drawn around and between its cells (§8.5), or
+/// from the alignment of its words alone. The last is the costly search: it
+/// assembles the page's words a second time and clusters them into rows and
+/// columns. A page whose words cannot form a grid — no two lines with words
+/// set apart from their neighbours and aligned with each other — is not
+/// searched in any mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum TableMode {
+    /// No tables: every run is read as flow text.
+    Off,
+    /// Tagged tables and tables bounded by drawn rules only. A page whose
+    /// rules cannot bound a table assembles no words for table detection,
+    /// as [`crate::document::PdfDocument::extract_text`] does.
+    RuledOnly,
+    /// Tagged and ruled tables, and grids of aligned text drawn without
+    /// rules. The default for Markdown and HTML.
+    #[default]
+    Full,
+}
+
+impl TableMode {
+    /// The mode's name as the bindings spell it: `off`, `ruled-only` or `full`.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            TableMode::Off => "off",
+            TableMode::RuledOnly => "ruled-only",
+            TableMode::Full => "full",
+        }
+    }
+}
+
+impl std::fmt::Display for TableMode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl std::str::FromStr for TableMode {
+    type Err = crate::error::Error;
+
+    /// Exactly `off`, `ruled-only` or `full`; any other text is an error.
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "off" => Ok(TableMode::Off),
+            "ruled-only" => Ok(TableMode::RuledOnly),
+            "full" => Ok(TableMode::Full),
+            other => Err(crate::error::Error::InvalidOperation(format!(
+                "unknown table mode {other:?}: expected \"off\", \"ruled-only\" or \"full\""
+            ))),
+        }
+    }
+}
 
 /// Options for converting PDF pages to different formats.
 ///
@@ -84,8 +140,14 @@ pub struct ConversionOptions {
 
     /// Extract tables from the document.
     ///
-    /// Note: Table extraction is currently not fully implemented.
+    /// `false` is [`TableMode::Off`] whatever [`Self::table_mode`] says.
     pub extract_tables: bool,
+
+    /// Which tables Markdown and HTML look for when [`Self::extract_tables`]
+    /// is on. Default [`TableMode::Full`]; [`TableMode::RuledOnly`] skips the
+    /// word-level search for tables drawn without rules, and is how plain
+    /// text reads tables in every mode but [`TableMode::Off`].
+    pub table_mode: TableMode,
 
     /// Include images in the output.
     ///
@@ -139,24 +201,25 @@ pub struct ConversionOptions {
     /// Only applies when extract_tables = true.
     pub table_detection_config: Option<crate::structure::TableDetectionConfig>,
 
-    /// Render formulas as embedded base64 images.
-    ///
-    /// When true and page_images are provided, formulas from the structure tree
-    /// are cropped from rendered page images and embedded as base64 data URIs.
-    /// Requires a Tagged PDF with Formula structure elements.
+    /// Never read: no converter renders formulas as images. Deprecated.
+    #[deprecated(
+        since = "0.3.79",
+        note = "never read by any converter. Removed in 0.4.0"
+    )]
     pub render_formulas: bool,
 
-    /// Paths to pre-rendered page images for formula extraction.
-    ///
-    /// Each path should point to a PNG image of the corresponding page.
-    /// Index 0 = page 0, index 1 = page 1, etc.
-    /// Required when render_formulas = true.
+    /// Never read. Deprecated with `render_formulas`.
+    #[deprecated(
+        since = "0.3.79",
+        note = "never read by any converter. Removed in 0.4.0"
+    )]
     pub page_images: Option<Vec<std::path::PathBuf>>,
 
-    /// Page dimensions in PDF points (width, height).
-    ///
-    /// Required for coordinate conversion when render_formulas = true.
-    /// Defaults to A4 (595.276 x 841.89) if not specified.
+    /// Never read. Deprecated with `render_formulas`.
+    #[deprecated(
+        since = "0.3.79",
+        note = "never read by any converter. Removed in 0.4.0"
+    )]
     pub page_dimensions: Option<(f32, f32)>,
 
     /// Include form field values inline in output.
@@ -279,22 +342,23 @@ impl Default for ConversionOptions {
     /// - preserve_layout: false (semantic mode)
     /// - detect_headings: true (enabled for proper markdown output)
     /// - extract_tables: true
+    /// - table_mode: Full
     /// - include_images: false (opt-in to avoid output bloat from base64 images)
     /// - image_output_dir: None
     /// - embed_images: true (base64 for HTML, when include_images is enabled)
     /// - reading_order_mode: StructureTreeFirst (PDF-spec-compliant for Tagged PDFs, falls back to XY-Cut for untagged)
     /// - bold_marker_behavior: Conservative (no bold markers for whitespace-only content)
     /// - table_detection_config: None (uses defaults when table detection is enabled)
-    /// - render_formulas: false
-    /// - page_images: None
-    /// - page_dimensions: None (defaults to A4 when needed)
+    /// - render_formulas, page_images, page_dimensions: deprecated, never read
     /// - include_form_fields: true
     /// - max_image_pixels: None (uses default 16 MP)
+    #[allow(deprecated)]
     fn default() -> Self {
         Self {
             preserve_layout: false,
             detect_headings: true,
             extract_tables: true,
+            table_mode: TableMode::Full,
             include_images: false,
             image_output_dir: None,
             embed_images: true,
@@ -319,48 +383,7 @@ impl Default for ConversionOptions {
 }
 
 impl ConversionOptions {
-    /// Enable table detection with custom configuration.
-    ///
-    /// Sets extract_tables = true and uses the provided configuration.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use pdf_oxide::converters::ConversionOptions;
-    /// use pdf_oxide::structure::TableDetectionConfig;
-    ///
-    /// let config = TableDetectionConfig::strict();
-    /// let opts = ConversionOptions::default().with_table_detection(config);
-    ///
-    /// assert!(opts.extract_tables);
-    /// assert!(opts.table_detection_config.is_some());
-    /// ```
-    pub fn with_table_detection(mut self, config: crate::structure::TableDetectionConfig) -> Self {
-        self.extract_tables = true;
-        self.table_detection_config = Some(config);
-        self
-    }
 
-    /// Enable table detection with default configuration.
-    ///
-    /// Sets extract_tables = true and table_detection_config = None,
-    /// which will use the default TableDetectionConfig when detection runs.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use pdf_oxide::converters::ConversionOptions;
-    ///
-    /// let opts = ConversionOptions::default().with_default_table_detection();
-    ///
-    /// assert!(opts.extract_tables);
-    /// assert!(opts.table_detection_config.is_none());
-    /// ```
-    pub fn with_default_table_detection(mut self) -> Self {
-        self.extract_tables = true;
-        self.table_detection_config = None;
-        self
-    }
 }
 
 /// Reading order determination mode for text blocks.
@@ -399,6 +422,18 @@ pub enum ReadingOrderMode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A table mode is named exactly: `off`, `ruled-only` or `full`. Any
+    /// other spelling is an error, as the bindings document.
+    #[test]
+    fn test_a_table_mode_is_named_exactly() {
+        assert_eq!("off".parse::<TableMode>().unwrap(), TableMode::Off);
+        assert_eq!("ruled-only".parse::<TableMode>().unwrap(), TableMode::RuledOnly);
+        assert_eq!("full".parse::<TableMode>().unwrap(), TableMode::Full);
+        for other in ["Full", " full", "ruled_only", "RULED-ONLY", ""] {
+            assert!(other.parse::<TableMode>().is_err(), "{other:?} is no table mode");
+        }
+    }
 
     #[test]
     fn test_conversion_options_default() {
@@ -497,24 +532,6 @@ mod tests {
     }
 
     #[test]
-    fn test_with_default_table_detection() {
-        let opts = ConversionOptions::default().with_default_table_detection();
-        assert!(opts.extract_tables);
-        assert!(opts.table_detection_config.is_none());
-    }
-
-    #[test]
-    fn test_with_table_detection() {
-        let config = crate::structure::TableDetectionConfig::strict();
-        let opts = ConversionOptions::default().with_table_detection(config);
-        assert!(opts.extract_tables);
-        assert!(opts.table_detection_config.is_some());
-        let cfg = opts.table_detection_config.unwrap();
-        assert_eq!(cfg.min_table_columns, 3);
-        assert_eq!(cfg.column_tolerance, 2.0);
-    }
-
-    #[test]
     fn test_conversion_options_default_table_config() {
         let opts = ConversionOptions::default();
         // In v0.3.16, table extraction is enabled by default
@@ -534,15 +551,13 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_include_images_opt_in() {
-        // When explicitly enabled, include_images should be true.
-        let opts = ConversionOptions {
-            include_images: true,
+    fn span(text: &str, x: f32, y: f32, w: f32, size: f32) -> crate::layout::text_block::TextSpan {
+        crate::layout::text_block::TextSpan {
+            text: text.to_string(),
+            bbox: crate::geometry::Rect::new(x, y, w, size),
+            font_size: size,
             ..Default::default()
-        };
-        assert!(opts.include_images);
-        // embed_images should still default to true (base64 when images are included)
-        assert!(opts.embed_images);
+        }
     }
+
 }

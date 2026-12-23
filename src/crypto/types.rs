@@ -30,6 +30,9 @@ pub enum HashAlgorithm {
     Sha512,
 }
 
+impl HashAlgorithm {
+
+}
 
 /// Padding mode for AES-CBC.
 ///
@@ -64,6 +67,4 @@ impl AesKeySize {
         }
     }
 }
-
-
 

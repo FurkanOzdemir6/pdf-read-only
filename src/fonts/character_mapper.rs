@@ -81,7 +81,6 @@ pub(crate) fn glyph_name_to_unicode(glyph_name: &str) -> Option<String> {
     None
 }
 
-
 #[cfg(test)]
 mod internal_tests {
     use super::*;
@@ -91,7 +90,7 @@ mod internal_tests {
     // ==========================================================================
 
     // ==========================================================================
-    // Adobe Glyph List §6 + synthetic-name patterns (v0.3.54 #535)
+    // Adobe Glyph List §6 + synthetic-name patterns (v0.3.54 an earlier report)
     // ==========================================================================
     // Covers Priority 3c of the §9.10.2 fallback chain: PostScript glyph names
     // coming from the embedded font program's `post` (TrueType) or `charset`
@@ -100,9 +99,28 @@ mod internal_tests {
     // `font_dict.rs` to recover bullets and `fi`/`fl` ligatures on Identity-H
     // subset fonts without a `CIDToGIDMap`.
 
+    /// The pieces of large brackets, braces and integrals, which the Adobe
+    /// Glyph List puts in Adobe's private use area, read as the characters
+    /// Unicode encodes for them, and so do the serif and sans-serif ©®™.
+    #[test]
+    fn test_glyph_names_of_bracket_and_brace_pieces_read_as_their_characters() {
+        for (name, ch) in [
+            ("parenlefttp", '\u{239B}'),
+            ("bracketrightbt", '\u{23A6}'),
+            ("bracelefttp", '\u{23A7}'),
+            ("braceex", '\u{23AA}'),
+            ("integralex", '\u{23AE}'),
+            ("arrowvertex", '\u{23D0}'),
+            ("copyrightsans", '\u{00A9}'),
+            ("trademarkserif", '\u{2122}'),
+        ] {
+            assert_eq!(glyph_name_to_unicode(name), Some(ch.to_string()), "{name}");
+        }
+    }
+
     #[test]
     fn glyph_name_to_unicode_agl_exact_match() {
-        // Canonical AGL entries — the bullet/ligature cases that motivate #535.
+        // Canonical AGL entries — the bullet/ligature cases that motivate an earlier report.
         assert_eq!(glyph_name_to_unicode("bullet"), Some("\u{2022}".to_string()));
         assert_eq!(glyph_name_to_unicode("fi"), Some("\u{FB01}".to_string()));
         assert_eq!(glyph_name_to_unicode("fl"), Some("\u{FB02}".to_string()));
@@ -162,6 +180,6 @@ mod internal_tests {
         assert_eq!(glyph_name_to_unicode("uni0007"), None); // BEL
     }
 
-    // ===== Tests for Predefined CMap Support (Issue #104 Sub-category 3) =====
+    // ===== Tests for Predefined CMap Support (an earlier report Sub-category 3) =====
 
 }

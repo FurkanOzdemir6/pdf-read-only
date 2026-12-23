@@ -3,9 +3,9 @@
 //! This module provides the `TextContent` type and related structures
 //! for representing text in PDFs.
 
-use crate::extractors::text::ArtifactType;
 use crate::geometry::{Point, Rect};
-use crate::layout::{Color, FontWeight, TextSpan};
+use crate::model::ArtifactType;
+use crate::model::{Color, FontWeight, TextSpan};
 
 /// Text content that can be extracted from or written to a PDF.
 ///
@@ -37,84 +37,9 @@ pub struct TextContent {
 }
 
 impl TextContent {
-    /// Create a new text content element.
-    pub fn new(text: impl Into<String>, bbox: Rect, font: FontSpec, style: TextStyle) -> Self {
-        Self {
-            text: text.into(),
-            bbox,
-            font,
-            style,
-            reading_order: None,
-            artifact_type: None,
-            origin: None,
-            rotation_degrees: None,
-            matrix: None,
-        }
-    }
-
-    /// Create text content with reading order.
-    pub fn with_reading_order(mut self, order: usize) -> Self {
-        self.reading_order = Some(order);
-        self
-    }
-
-    /// Set the artifact type.
-    pub fn with_artifact_type(mut self, artifact_type: ArtifactType) -> Self {
-        self.artifact_type = Some(artifact_type);
-        self
-    }
-
-    /// Check if this text is bold.
-    pub fn is_bold(&self) -> bool {
-        self.style.weight.is_bold()
-    }
-
-    /// Check if this text is italic.
-    pub fn is_italic(&self) -> bool {
-        self.style.italic
-    }
-
-    /// Get the font size in points.
-    pub fn font_size(&self) -> f32 {
-        self.font.size
-    }
 
     // Transformation methods (v0.3.1, Issue #27)
 
-    /// Set the transformation matrix.
-    pub fn with_matrix(mut self, matrix: [f32; 6]) -> Self {
-        self.matrix = Some(matrix);
-        self
-    }
-
-    /// Set the origin point.
-    pub fn with_origin(mut self, origin: Point) -> Self {
-        self.origin = Some(origin);
-        self
-    }
-
-    /// Set the rotation angle in degrees.
-    pub fn with_rotation(mut self, degrees: f32) -> Self {
-        self.rotation_degrees = Some(degrees);
-        self
-    }
-
-    /// Check if this text is rotated (non-zero rotation).
-    pub fn is_rotated(&self) -> bool {
-        self.rotation_degrees
-            .map(|r| r.abs() > 0.1)
-            .unwrap_or(false)
-    }
-
-    /// Get rotation angle in radians.
-    pub fn rotation_radians(&self) -> Option<f32> {
-        self.rotation_degrees.map(|d| d.to_radians())
-    }
-
-    /// Get the transformation matrix if available.
-    pub fn get_matrix(&self) -> Option<[f32; 6]> {
-        self.matrix
-    }
 }
 
 /// Convert from TextSpan (extraction result) to TextContent (unified representation).
@@ -159,6 +84,7 @@ impl From<TextContent> for TextSpan {
             mcid: None,
             mcid_scope: None,
             sequence: content.reading_order.unwrap_or(0),
+            bdc_seq: 0,
             split_boundary_before: false,
             offset_semantic: false,
             char_spacing: 0.0,
@@ -170,11 +96,20 @@ impl From<TextContent> for TextSpan {
             char_x_offsets: Vec::new(),
             heading_level: None,
             rotation_degrees: 0.0,
+            bidi_settled: false,
             wmode: 0,
+            snap_shift: 0.0,
+            drawn_parts: Vec::new(),
             text_rise: 0.0,
             rtl_draw_logical: false,
+            visual_order: false,
             mirrored: false,
             page_rotation_applied: 0,
+            render_mode: 0,
+            replacement_text: false,
+            caps: Default::default(),
+            clipped: false,
+            font_key: 0,
         }
     }
 }
@@ -198,28 +133,7 @@ impl Default for FontSpec {
 }
 
 impl FontSpec {
-    /// Create a new font specification.
-    pub fn new(name: impl Into<String>, size: f32) -> Self {
-        Self {
-            name: name.into(),
-            size,
-        }
-    }
 
-    /// Create a Helvetica font specification.
-    pub fn helvetica(size: f32) -> Self {
-        Self::new("Helvetica", size)
-    }
-
-    /// Create a Times-Roman font specification.
-    pub fn times(size: f32) -> Self {
-        Self::new("Times-Roman", size)
-    }
-
-    /// Create a Courier font specification.
-    pub fn courier(size: f32) -> Self {
-        Self::new("Courier", size)
-    }
 }
 
 /// Text styling information.
@@ -238,113 +152,10 @@ pub struct TextStyle {
 }
 
 impl TextStyle {
-    /// Create default text style.
-    pub fn new() -> Self {
-        Self::default()
-    }
 
-    /// Create a bold text style.
-    pub fn bold() -> Self {
-        Self {
-            weight: FontWeight::Bold,
-            ..Default::default()
-        }
-    }
-
-    /// Create an italic text style.
-    pub fn italic() -> Self {
-        Self {
-            italic: true,
-            ..Default::default()
-        }
-    }
-
-    /// Create a bold-italic text style.
-    pub fn bold_italic() -> Self {
-        Self {
-            weight: FontWeight::Bold,
-            italic: true,
-            ..Default::default()
-        }
-    }
-
-    /// Set font weight.
-    pub fn with_weight(mut self, weight: FontWeight) -> Self {
-        self.weight = weight;
-        self
-    }
-
-    /// Set italic style.
-    pub fn with_italic(mut self, italic: bool) -> Self {
-        self.italic = italic;
-        self
-    }
-
-    /// Set text color.
-    pub fn with_color(mut self, color: Color) -> Self {
-        self.color = color;
-        self
-    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
 
-    #[test]
-    fn test_text_content_creation() {
-        let text = TextContent::new(
-            "Hello",
-            Rect::new(0.0, 0.0, 50.0, 12.0),
-            FontSpec::default(),
-            TextStyle::default(),
-        );
-
-        assert_eq!(text.text, "Hello");
-        assert_eq!(text.font_size(), 12.0);
-        assert!(!text.is_bold());
-        assert!(!text.is_italic());
-    }
-
-    #[test]
-    fn test_text_span_conversion() {
-        let span = TextSpan {
-            provenance: None,
-            text_rise: 0.0,
-            artifact_type: None,
-            text: "Test".to_string(),
-            bbox: Rect::new(10.0, 20.0, 40.0, 12.0),
-            font_name: "Times".to_string(),
-            font_size: 12.0,
-            font_weight: FontWeight::Bold,
-            is_italic: false,
-            is_monospace: false,
-            color: Color::black(),
-            mcid: None,
-            mcid_scope: None,
-            sequence: 3,
-            split_boundary_before: false,
-            offset_semantic: false,
-            char_spacing: 0.0,
-            word_spacing: 0.0,
-            horizontal_scaling: 100.0,
-            primary_detected: false,
-            char_widths: vec![],
-            char_x_offsets: Vec::new(),
-            heading_level: None,
-            rotation_degrees: 0.0,
-            wmode: 0,
-            rtl_draw_logical: false,
-            mirrored: false,
-            page_rotation_applied: 0,
-        };
-
-        let content: TextContent = span.into();
-
-        assert_eq!(content.text, "Test");
-        assert_eq!(content.font.name, "Times");
-        assert_eq!(content.font.size, 12.0);
-        assert!(content.is_bold());
-        assert_eq!(content.reading_order, Some(3));
-    }
 }

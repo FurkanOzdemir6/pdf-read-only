@@ -1,0 +1,137 @@
+//! File specifications (ISO 32000-1:2008 §7.11).
+//!
+//! A file specification is either a string (§7.11.2) or a dictionary
+//! (§7.11.3, Table 44). The string form is a sequence of components
+//! separated by SOLIDUS, where a REVERSE SOLIDUS escapes the byte after it;
+//! [`FileSpecString`](crate::file_spec::FileSpecString) parses it, resolves `..` and relative specifications,
+//! and converts it to DOS, Mac OS and UNIX file names (§7.11.2.3).
+//! [`FileSpecification`](crate::file_spec::FileSpecification) reads the dictionary form, honouring `/FS /URL`
+//! (§7.11.5) and preferring `/UF` over `/F` and the obsolescent platform
+//! entries.
+
+use crate::object::Object;
+use std::collections::HashMap;
+
+/// A parsed file specification string (§7.11.2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileSpecString {
+    absolute: bool,
+    components: Vec<Vec<u8>>,
+}
+
+impl FileSpecString {
+    /// Parse the bytes of a file specification string.
+    ///
+    /// A leading SOLIDUS makes the specification absolute (§7.11.2.2); every
+    /// other SOLIDUS separates components, and a REVERSE SOLIDUS makes the
+    /// byte after it part of the component. That one rule covers a literal
+    /// SOLIDUS in a component (§7.11.2.1) and a doubled REVERSE SOLIDUS
+    /// inside a multiple-byte character (§7.11.2.4, whose example writes
+    /// `<89 5C>` as `<89 5C 5C>`).
+    pub fn parse(bytes: &[u8]) -> Self {
+        let (absolute, body) = match bytes.split_first() {
+            Some((b'/', rest)) => (true, rest),
+            _ => (false, bytes),
+        };
+        let mut components = Vec::new();
+        let mut current = Vec::new();
+        let mut iter = body.iter();
+        while let Some(&byte) = iter.next() {
+            match byte {
+                b'\\' => {
+                    if let Some(&escaped) = iter.next() {
+                        current.push(escaped);
+                    }
+                },
+                b'/' => components.push(std::mem::take(&mut current)),
+                _ => current.push(byte),
+            }
+        }
+        components.push(current);
+        Self {
+            absolute,
+            components,
+        }
+    }
+
+}
+
+/// What a file specification names (§7.11).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FileSpecification {
+    /// A file named by a file specification string. `name` is the text the
+    /// specification gives (`/UF` decoded as a text string, else `/F`,
+    /// else a platform entry), and `path` its parsed form.
+    File {
+        /// The specification as text
+        name: String,
+        /// The parsed specification string
+        path: FileSpecString,
+    },
+    /// A URL: the file system is `/URL` (§7.11.5), so `/F` is not a file
+    /// specification string and is not split into components.
+    Url(String),
+}
+
+impl FileSpecification {
+    /// Read a file specification string or dictionary. `resolve` turns an
+    /// indirect entry into its object. `None` when it names nothing.
+    pub fn from_object(
+        object: &Object,
+        resolve: impl Fn(&Object) -> Option<Object>,
+    ) -> Option<Self> {
+        match object {
+            Object::String(bytes) => Some(Self::from_string(bytes)),
+            Object::Dictionary(dict) => Self::from_dict(dict, resolve),
+            _ => None,
+        }
+    }
+
+    fn from_string(bytes: &[u8]) -> Self {
+        FileSpecification::File {
+            name: crate::text_string::decode_text_string(bytes),
+            path: FileSpecString::parse(bytes),
+        }
+    }
+
+    fn from_dict(
+        dict: &HashMap<String, Object>,
+        resolve: impl Fn(&Object) -> Option<Object>,
+    ) -> Option<Self> {
+        let bytes_of = |key: &str| -> Option<Vec<u8>> {
+            match dict.get(key)? {
+                value @ Object::Reference(_) => resolve(value)?.as_string().map(<[u8]>::to_vec),
+                value => value.as_string().map(<[u8]>::to_vec),
+            }
+        };
+        if dict.get("FS").and_then(Object::as_name) == Some("URL") {
+            let url = bytes_of("F")?;
+            return Some(FileSpecification::Url(String::from_utf8_lossy(&url).into_owned()));
+        }
+        // §7.11.3: /UF is a text string; /F and the platform entries are
+        // byte strings, which the obsolescent /Unix, /Mac and /DOS stand in
+        // for only when both are absent.
+        if let Some(uf) = bytes_of("UF") {
+            let name = crate::text_string::decode_text_string(&uf);
+            let path = FileSpecString::parse(name.as_bytes());
+            return Some(FileSpecification::File { name, path });
+        }
+        ["F", "Unix", "Mac", "DOS"]
+            .into_iter()
+            .find_map(bytes_of)
+            .map(|bytes| Self::from_string(&bytes))
+    }
+
+    /// The specification as text: the file name text or the URL.
+    pub fn name(&self) -> &str {
+        match self {
+            FileSpecification::File { name, .. } => name,
+            FileSpecification::Url(url) => url,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+
+}

@@ -4,10 +4,10 @@
 //!
 //!  - `QcmsBackend` (`icc-qcms`, the default): Firefox's pure-Rust
 //!    qcms 0.3 engine. Covers source-profile → sRGB conversion for
-//!    every ICC class real PDFs ship (CMYK / RGB / Gray inputs).
-//!    Cannot do CMYK → CMYK retargeting (qcms 0.3 has no CMYK output
-//!    path) and silently ignores the rendering-intent parameter for
-//!    CMYK sources.
+//!    every ICC class real PDFs ship (CMYK / RGB / Gray inputs). qcms
+//!    has no CMYK output path, so CMYK → CMYK retargeting and sRGB →
+//!    CMYK are the library's own (`crate::color::press`): the profiles'
+//!    lookup tables read by intent, with black-point compensation.
 //!
 //!  - `Lcms2Backend` (`icc-lcms2`, opt-in): Little CMS via the
 //!    `lcms2` crate. Press-grade — CMYK→CMYK profile retargeting
@@ -65,8 +65,8 @@ impl TransformFlags {
 ///
 /// Builders return `None` (rather than panic) when the backend
 /// cannot construct a transform for the requested shape. Call sites
-/// then fall through to the ISO 32000-1 §10.3.5 additive-clamp
-/// formula or the round-5 "natural-form" reading, depending on the
+/// then fall through to the process-ink model
+/// (`crate::color::cmyk_to_rgb`) or the "natural-form" reading, depending on the
 /// context.
 pub trait IccBackend {
     /// Backend-specific opaque source-to-sRGB transform handle.
@@ -147,6 +147,14 @@ pub trait IccBackend {
     /// — the press pipeline serialises plate values as 8-bit.
     fn convert_srgb_to_cmyk_pixel(transform: &Self::SrgbToCmykTransform, rgb: [f32; 3])
         -> [f32; 4];
+
+    /// How many CMYK colours the source profile has been evaluated at to
+    /// build `transform` and convert through it so far. `None` when the
+    /// backend does not tell.
+    #[cfg(any(test, feature = "test-support"))]
+    fn cmyk_profile_evaluations(_transform: &Self::SrgbTransform) -> Option<usize> {
+        None
+    }
 }
 
 // ============================================================================
@@ -164,23 +172,33 @@ pub struct QcmsBackend;
 mod qcms_impl {
     use super::*;
 
-    /// Holder so the public trait can stay backend-agnostic. The
-    /// inner `qcms::Transform` is the compiled CLUT.
+    /// Holder so the public trait can stay backend-agnostic: the compiled
+    /// `qcms::Transform`, or for a CMYK profile with a lookup table for the
+    /// intent (or `A2B0`) its grid, filled as colours need it (see
+    /// `CmykGrid`).
     pub struct SrgbTransform {
-        pub(super) inner: qcms::Transform,
+        pub(super) inner: Converter,
         pub(super) source_components: u8,
     }
 
-    /// qcms has no CMYK→CMYK path, so the retarget transform is a
-    /// permanent never-constructed marker. We use `core::convert::Infallible`
-    /// as the type so it can't be instantiated at runtime — every
-    /// `build_cmyk_retarget` call on `QcmsBackend` returns `None`.
-    pub struct CmykRetarget(pub(super) core::convert::Infallible);
+    /// What converts a colour through the source profile.
+    pub(super) enum Converter {
+        /// The CMM's compiled transform.
+        Cmm(qcms::Transform),
+        /// A CMYK lookup table's grid, evaluated a node at a time.
+        Grid(Box<CmykGrid>),
+    }
 
-    /// qcms has no CMYK output path so RGB → CMYK is also unsupported.
-    /// `core::convert::Infallible` makes the type uninhabited so the
-    /// `convert_srgb_to_cmyk_pixel` arm is unreachable at runtime.
-    pub struct SrgbToCmykTransform(pub(super) core::convert::Infallible);
+    use crate::color::cmyk_grid::{CmykGrid, CmykLut};
+
+    /// qcms has no CMYK output path; the CMYK→CMYK transform is the
+    /// library's own (`crate::color::press`), which reads the two
+    /// profiles' lookup tables by intent and compensates black points.
+    pub struct CmykRetarget(pub(super) std::sync::Arc<crate::color::press::CmykToCmyk>);
+
+    /// sRGB → CMYK through the destination profile's `B2An` table, by the
+    /// library's own reading of it (`crate::color::press`).
+    pub struct SrgbToCmykTransform(pub(super) std::sync::Arc<crate::color::press::SrgbToCmyk>);
 
     fn qcms_intent(intent: RenderingIntent) -> qcms::Intent {
         match intent {
@@ -202,6 +220,18 @@ mod qcms_impl {
             _flags: TransformFlags,
         ) -> Option<Self::SrgbTransform> {
             let src = qcms::Profile::new_from_slice(profile.bytes(), false)?;
+            // A CMYK profile the CMM reads converts through its lookup table
+            // a grid colour at a time, rather than through a table of every
+            // grid colour built here. The CMM builds a transform for every
+            // such profile, so which profiles have one does not change.
+            if profile.n_components() == 4 {
+                if let Some(lut) = CmykLut::parse(profile.bytes(), intent) {
+                    return Some(SrgbTransform {
+                        inner: Converter::Grid(Box::new(CmykGrid::new(lut))),
+                        source_components: 4,
+                    });
+                }
+            }
             let dst = qcms::Profile::new_sRGB();
             let src_ty = match profile.n_components() {
                 1 => qcms::DataType::Gray8,
@@ -211,7 +241,7 @@ mod qcms_impl {
             };
             qcms::Transform::new_to(&src, &dst, src_ty, qcms::DataType::RGB8, qcms_intent(intent))
                 .map(|inner| SrgbTransform {
-                    inner,
+                    inner: Converter::Cmm(inner),
                     source_components: profile.n_components(),
                 })
         }
@@ -220,229 +250,25 @@ mod qcms_impl {
             if transform.source_components != 4 {
                 return None;
             }
-            let mut dst = [0u8; 3];
-            transform.inner.convert(&cmyk, &mut dst);
-            Some(dst)
-        }
-
-        fn convert_cmyk_buffer(transform: &Self::SrgbTransform, cmyk: &[u8]) -> Option<Vec<u8>> {
-            if transform.source_components != 4 {
-                return None;
-            }
-            let pixels = cmyk.len() / 4;
-            let mut out = vec![0u8; pixels * 3];
-            transform.inner.convert(cmyk, &mut out);
-            Some(out)
-        }
-
-        fn convert_rgb_buffer(transform: &Self::SrgbTransform, rgb: &[u8]) -> Option<Vec<u8>> {
-            if transform.source_components != 3 {
-                return None;
-            }
-            let mut out = vec![0u8; rgb.len()];
-            transform.inner.convert(rgb, &mut out);
-            Some(out)
-        }
-
-        fn convert_gray_buffer(transform: &Self::SrgbTransform, gray: &[u8]) -> Option<Vec<u8>> {
-            if transform.source_components != 1 {
-                return None;
-            }
-            let mut out = vec![0u8; gray.len() * 3];
-            transform.inner.convert(gray, &mut out);
-            Some(out)
-        }
-
-        fn build_cmyk_retarget(
-            _src_profile: &IccProfile,
-            _dst_profile: &IccProfile,
-            _intent: RenderingIntent,
-            _flags: TransformFlags,
-        ) -> Option<Self::CmykRetarget> {
-            // qcms 0.3 has no CMYK output path. This is the canonical
-            // "no" answer that HONEST_GAP_DEVICEN_PROCESS_ICC_PROFILE
-            // _MISMATCH documents under the icc-qcms-only build. Call
-            // sites fall through to the round-5 "natural form" reading
-            // or the §10.3.5 additive-clamp formula.
-            None
-        }
-
-        fn retarget_cmyk_pixel(transform: &Self::CmykRetarget, _cmyk: [f32; 4]) -> [f32; 4] {
-            // Uninhabited: `build_cmyk_retarget` always returns None
-            // on QcmsBackend, so this branch is unreachable. We match
-            // on the Infallible inhabitant to teach the compiler that.
-            match transform.0 {}
-        }
-
-        fn build_srgb_to_cmyk(
-            _dst_profile: &IccProfile,
-            _intent: RenderingIntent,
-            _flags: TransformFlags,
-        ) -> Option<Self::SrgbToCmykTransform> {
-            // qcms 0.3 has no CMYK output path. Call sites fall through
-            // to the §10.3.5 inverse `(C, M, Y) = (1-R, 1-G, 1-B)`,
-            // `K = 0` formula at the caller.
-            None
-        }
-
-        fn convert_srgb_to_cmyk_pixel(
-            transform: &Self::SrgbToCmykTransform,
-            _rgb: [f32; 3],
-        ) -> [f32; 4] {
-            // Uninhabited under qcms — `build_srgb_to_cmyk` always
-            // returns None.
-            match transform.0 {}
-        }
-    }
-}
-
-#[cfg(feature = "icc-qcms")]
-pub use qcms_impl::{
-    CmykRetarget as QcmsCmykRetarget, SrgbToCmykTransform as QcmsSrgbToCmykTransform,
-    SrgbTransform as QcmsSrgbTransform,
-};
-
-// ============================================================================
-// Lcms2Backend — Little CMS via the `lcms2` crate. Press-grade CMM.
-// ============================================================================
-
-/// lcms2-backed [`IccBackend`]. Implements the full surface including
-/// CMYK→CMYK retargeting (the round-7 gap-closure path) and BPC.
-#[cfg(feature = "icc-lcms2")]
-pub struct Lcms2Backend;
-
-#[cfg(feature = "icc-lcms2")]
-mod lcms2_impl {
-    use super::*;
-
-    /// `Transform<u8, u8>` lets us pass `&[u8]` / `&mut [u8]` directly
-    /// for every byte-packed pixel format — the lcms2 crate's "u8
-    /// special case" handles the reshape internally. PixelFormat
-    /// (set in `new_flags`) determines the real channel count.
-    /// `DisallowCache` is required (via `Flags::NO_CACHE`) for the
-    /// transform to be `Sync` — the per-page IccTransformCache is
-    /// shared across rayon worker threads under the `parallel`
-    /// feature.
-    pub struct SrgbTransform {
-        pub(super) inner: lcms2::Transform<u8, u8, lcms2::GlobalContext, lcms2::DisallowCache>,
-        pub(super) source_components: u8,
-    }
-
-    /// CMYK→CMYK retarget.  Uses `CMYK_8` on both sides (4-channel
-    /// byte packed) because lcms2's `CMYK_FLT` encoding treats CMYK
-    /// floats as percentages in the 0..100 range — convenient for
-    /// ink-coverage UIs, surprising for unit-interval API design.  We
-    /// quantise to/from 8-bit at the boundary so the trait surface
-    /// can stay in unit-interval f32; the precision loss is bounded
-    /// (≤ 1/255) and dominates only when the destination profile's
-    /// BToA has sharp transitions — for the prepress / packaging
-    /// workloads round 7 targets, 8-bit retarget is the industry-
-    /// canonical encoding.  Real production CMMs serialise their CMYK
-    /// retargeting LUTs as 8 or 16 bit anyway; floating-point CMYK
-    /// PCS handoff is a niche correctness boundary, not the common
-    /// case.  `DisallowCache` is required for `Sync` so the
-    /// transform can live inside an `Arc` shared across worker
-    /// threads under the `parallel` feature.
-    pub struct CmykRetarget {
-        pub(super) inner:
-            lcms2::Transform<[u8; 4], [u8; 4], lcms2::GlobalContext, lcms2::DisallowCache>,
-    }
-
-    /// sRGB → destination CMYK. The source is always sRGB (i.e. the
-    /// composite pixmap's actual colour space — every RGB-source paint
-    /// has been resolved to sRGB by the rasteriser), and the
-    /// destination is the document's OutputIntent CMYK profile. The
-    /// transform flows sRGB → Lab PCS → destination CMYK so the
-    /// §11.3.4 / §11.4.5.1 blend-space conversion happens through the
-    /// same canonical PCS path the press uses (§11.4.5.1 is the "ONE
-    /// blend space" mandate; §11.3.4 is the per-pixel computation that
-    /// runs inside it). Like the `CmykRetarget` above, we quantise at
-    /// the 8-bit boundary because press hardware ultimately consumes
-    /// 8-bit plates.
-    pub struct SrgbToCmykTransform {
-        pub(super) inner:
-            lcms2::Transform<[u8; 3], [u8; 4], lcms2::GlobalContext, lcms2::DisallowCache>,
-    }
-
-    fn lcms2_intent(intent: RenderingIntent) -> lcms2::Intent {
-        match intent {
-            RenderingIntent::Perceptual => lcms2::Intent::Perceptual,
-            RenderingIntent::RelativeColorimetric => lcms2::Intent::RelativeColorimetric,
-            RenderingIntent::Saturation => lcms2::Intent::Saturation,
-            RenderingIntent::AbsoluteColorimetric => lcms2::Intent::AbsoluteColorimetric,
-        }
-    }
-
-    fn lcms2_flags(flags: TransformFlags) -> lcms2::Flags<lcms2::DisallowCache> {
-        // NO_CACHE is required to make `lcms2::Transform` implement
-        // `Sync`.  The pdf_oxide rendering pipeline holds compiled
-        // transforms in an `Arc<Transform>` inside the per-page
-        // IccTransformCache, and the parallel page-extraction
-        // feature shares the same cache across rayon worker threads.
-        // The internal 1-pixel cache lcms2 default-enables is a
-        // micro-optimisation worth giving up for cross-thread
-        // safety; pdf_oxide's per-paint cache already covers the
-        // repeat-same-pixel pattern at a coarser grain.
-        //
-        // BLACKPOINT_COMPENSATION is defined on Flags<AllowCache> in
-        // the lcms2 crate, but the `BitOr` impl preserves the cache
-        // type of the LHS — so `Flags::NO_CACHE | BPC` produces a
-        // `Flags<DisallowCache>` regardless of the BPC constant's
-        // declared cache type.
-        if flags.black_point_compensation {
-            lcms2::Flags::NO_CACHE | lcms2::Flags::BLACKPOINT_COMPENSATION
-        } else {
-            lcms2::Flags::NO_CACHE
-        }
-    }
-
-    fn src_pixel_format(n_components: u8) -> Option<lcms2::PixelFormat> {
-        match n_components {
-            1 => Some(lcms2::PixelFormat::GRAY_8),
-            3 => Some(lcms2::PixelFormat::RGB_8),
-            4 => Some(lcms2::PixelFormat::CMYK_8),
-            _ => None,
-        }
-    }
-
-    impl IccBackend for Lcms2Backend {
-        type SrgbTransform = SrgbTransform;
-        type CmykRetarget = CmykRetarget;
-        type SrgbToCmykTransform = SrgbToCmykTransform;
-
-        fn build_srgb_transform(
-            profile: &IccProfile,
-            intent: RenderingIntent,
-            flags: TransformFlags,
-        ) -> Option<Self::SrgbTransform> {
-            let src = lcms2::Profile::new_icc(profile.bytes()).ok()?;
-            let dst = lcms2::Profile::new_srgb();
-            let in_fmt = src_pixel_format(profile.n_components())?;
-            let out_fmt = lcms2::PixelFormat::RGB_8;
-            let inner = lcms2::Transform::new_flags_context(
-                lcms2::GlobalContext::new(),
-                &src,
-                in_fmt,
-                &dst,
-                out_fmt,
-                lcms2_intent(intent),
-                lcms2_flags(flags),
-            )
-            .ok()?;
-            Some(SrgbTransform {
-                inner,
-                source_components: profile.n_components(),
+            Some(match &transform.inner {
+                Converter::Grid(grid) => grid.convert(cmyk),
+                Converter::Cmm(cmm) => {
+                    let mut dst = [0u8; 3];
+                    cmm.convert(&cmyk, &mut dst);
+                    dst
+                },
             })
         }
 
-        fn convert_cmyk_pixel(transform: &Self::SrgbTransform, cmyk: [u8; 4]) -> Option<[u8; 3]> {
-            if transform.source_components != 4 {
-                return None;
-            }
-            let src: [u8; 4] = cmyk;
-            let mut dst = [0u8; 3];
-            transform.inner.transform_pixels(&src, &mut dst);
-            Some(dst)
+        #[cfg(any(test, feature = "test-support"))]
+        fn cmyk_profile_evaluations(transform: &Self::SrgbTransform) -> Option<usize> {
+            Some(match &transform.inner {
+                Converter::Grid(grid) => grid.nodes_evaluated(),
+                // The CMM evaluates a CMYK profile at every node of its
+                // 17 × 17 × 17 × 17 interpolation table when it builds it.
+                Converter::Cmm(_) if transform.source_components == 4 => 17usize.pow(4),
+                Converter::Cmm(_) => 0,
+            })
         }
 
         fn convert_cmyk_buffer(transform: &Self::SrgbTransform, cmyk: &[u8]) -> Option<Vec<u8>> {
@@ -450,17 +276,47 @@ mod lcms2_impl {
                 return None;
             }
             let pixels = cmyk.len() / 4;
-            let mut out = vec![0u8; pixels * 3];
-            transform.inner.transform_pixels(cmyk, &mut out);
-            Some(out)
+            // Only whole pixels reach the CMM, which panics on a partial
+            // one; a short buffer is the caller's to reject.
+            let cmyk = &cmyk[..pixels * 4];
+            match &transform.inner {
+                Converter::Grid(grid) => {
+                    // A run of one colour, common in an image, is converted
+                    // once.
+                    let mut out = Vec::with_capacity(pixels * 3);
+                    let mut last: Option<([u8; 4], [u8; 3])> = None;
+                    for &px in cmyk.as_chunks::<4>().0 {
+                        let rgb = match last {
+                            Some((seen, rgb)) if seen == px => rgb,
+                            _ => {
+                                let rgb = grid.convert(px);
+                                last = Some((px, rgb));
+                                rgb
+                            },
+                        };
+                        out.extend_from_slice(&rgb);
+                    }
+                    Some(out)
+                },
+                Converter::Cmm(cmm) => {
+                    let mut out = vec![0u8; pixels * 3];
+                    cmm.convert(cmyk, &mut out);
+                    Some(out)
+                },
+            }
         }
 
         fn convert_rgb_buffer(transform: &Self::SrgbTransform, rgb: &[u8]) -> Option<Vec<u8>> {
             if transform.source_components != 3 {
                 return None;
             }
+            // Whole pixels only, as for CMYK above.
+            let Converter::Cmm(cmm) = &transform.inner else {
+                return None;
+            };
+            let rgb = &rgb[..rgb.len() - rgb.len() % 3];
             let mut out = vec![0u8; rgb.len()];
-            transform.inner.transform_pixels(rgb, &mut out);
+            cmm.convert(rgb, &mut out);
             Some(out)
         }
 
@@ -468,8 +324,11 @@ mod lcms2_impl {
             if transform.source_components != 1 {
                 return None;
             }
+            let Converter::Cmm(cmm) = &transform.inner else {
+                return None;
+            };
             let mut out = vec![0u8; gray.len() * 3];
-            transform.inner.transform_pixels(gray, &mut out);
+            cmm.convert(gray, &mut out);
             Some(out)
         }
 
@@ -479,57 +338,22 @@ mod lcms2_impl {
             intent: RenderingIntent,
             flags: TransformFlags,
         ) -> Option<Self::CmykRetarget> {
-            // Both sides must be CMYK by construction. Caller is
-            // responsible for that pre-check; we bail anyway if the
-            // profile header disagrees.
-            if src_profile.n_components() != 4 || dst_profile.n_components() != 4 {
-                return None;
-            }
-            let src = lcms2::Profile::new_icc(src_profile.bytes()).ok()?;
-            let dst = lcms2::Profile::new_icc(dst_profile.bytes()).ok()?;
-            // Both sides must advertise CmykData — a printer-class
-            // profile that secretly emits LabData would otherwise
-            // silently produce garbage.
-            if !matches!(src.color_space(), lcms2::ColorSpaceSignature::CmykData) {
-                return None;
-            }
-            if !matches!(dst.color_space(), lcms2::ColorSpaceSignature::CmykData) {
-                return None;
-            }
-            let inner = lcms2::Transform::new_flags_context(
-                lcms2::GlobalContext::new(),
-                &src,
-                lcms2::PixelFormat::CMYK_8,
-                &dst,
-                lcms2::PixelFormat::CMYK_8,
-                lcms2_intent(intent),
-                lcms2_flags(flags),
+            // qcms has no CMYK output path: the transform is read from the
+            // profiles here. A profile that cannot be read gives none, and
+            // the caller keeps its profile-less reading of the colour.
+            // An unusable profile is reported once, where it is first built.
+            crate::color::press::CmykToCmyk::shared(
+                src_profile,
+                dst_profile,
+                intent,
+                flags.black_point_compensation,
             )
-            .ok()?;
-            Some(CmykRetarget { inner })
+            .ok()
+            .map(CmykRetarget)
         }
 
         fn retarget_cmyk_pixel(transform: &Self::CmykRetarget, cmyk: [f32; 4]) -> [f32; 4] {
-            // Unit-interval f32 in, byte in 0..=255 to lcms2, byte
-            // out, then back to unit-interval f32.  The two halves of
-            // the round-trip ARE part of the retarget contract: the
-            // press hardware ultimately serialises plate values as
-            // 8-bit anyway, so an 8-bit clamp at this boundary is the
-            // round-trip-faithful encoding.
-            let src = [[
-                (cmyk[0].clamp(0.0, 1.0) * 255.0).round() as u8,
-                (cmyk[1].clamp(0.0, 1.0) * 255.0).round() as u8,
-                (cmyk[2].clamp(0.0, 1.0) * 255.0).round() as u8,
-                (cmyk[3].clamp(0.0, 1.0) * 255.0).round() as u8,
-            ]];
-            let mut dst = [[0u8; 4]; 1];
-            transform.inner.transform_pixels(&src, &mut dst);
-            [
-                dst[0][0] as f32 / 255.0,
-                dst[0][1] as f32 / 255.0,
-                dst[0][2] as f32 / 255.0,
-                dst[0][3] as f32 / 255.0,
-            ]
+            transform.0.convert(cmyk)
         }
 
         fn build_srgb_to_cmyk(
@@ -537,64 +361,35 @@ mod lcms2_impl {
             intent: RenderingIntent,
             flags: TransformFlags,
         ) -> Option<Self::SrgbToCmykTransform> {
-            // Destination must be CMYK by header signature — bail
-            // otherwise so callers don't unwittingly write a non-CMYK
-            // quadruple into the CMYK sidecar.
-            if dst_profile.n_components() != 4 {
-                return None;
-            }
-            let src = lcms2::Profile::new_srgb();
-            let dst = lcms2::Profile::new_icc(dst_profile.bytes()).ok()?;
-            if !matches!(dst.color_space(), lcms2::ColorSpaceSignature::CmykData) {
-                return None;
-            }
-            let inner = lcms2::Transform::new_flags_context(
-                lcms2::GlobalContext::new(),
-                &src,
-                lcms2::PixelFormat::RGB_8,
-                &dst,
-                lcms2::PixelFormat::CMYK_8,
-                lcms2_intent(intent),
-                lcms2_flags(flags),
+            crate::color::press::SrgbToCmyk::shared(
+                dst_profile,
+                intent,
+                flags.black_point_compensation,
             )
-            .ok()?;
-            Some(SrgbToCmykTransform { inner })
+            .ok()
+            .map(SrgbToCmykTransform)
         }
 
         fn convert_srgb_to_cmyk_pixel(
             transform: &Self::SrgbToCmykTransform,
             rgb: [f32; 3],
         ) -> [f32; 4] {
-            let src = [[
-                (rgb[0].clamp(0.0, 1.0) * 255.0).round() as u8,
-                (rgb[1].clamp(0.0, 1.0) * 255.0).round() as u8,
-                (rgb[2].clamp(0.0, 1.0) * 255.0).round() as u8,
-            ]];
-            let mut dst = [[0u8; 4]; 1];
-            transform.inner.transform_pixels(&src, &mut dst);
-            [
-                dst[0][0] as f32 / 255.0,
-                dst[0][1] as f32 / 255.0,
-                dst[0][2] as f32 / 255.0,
-                dst[0][3] as f32 / 255.0,
-            ]
+            transform.0.convert(rgb)
         }
     }
 }
 
-#[cfg(feature = "icc-lcms2")]
-pub use lcms2_impl::{
-    CmykRetarget as Lcms2CmykRetarget, SrgbToCmykTransform as Lcms2SrgbToCmykTransform,
-    SrgbTransform as Lcms2SrgbTransform,
-};
+// ============================================================================
+// Lcms2Backend — Little CMS via the `lcms2` crate. Press-grade CMM.
+// ============================================================================
 
 // ============================================================================
 // NoOpBackend — fallback when neither icc-qcms nor icc-lcms2 is enabled.
 // ============================================================================
 
 /// No-CMM backend. Every `build_*` returns `None` so call sites in
-/// [`crate::color::Transform`] fall straight through to the §10.3.5
-/// additive-clamp formula. This is the path WASM / C# AOT consumers
+/// [`crate::color::Transform`] fall straight through to the process-ink
+/// model ([`crate::color::cmyk_to_rgb`]). This is the path WASM / C# AOT consumers
 /// hit when they build with `--no-default-features` and don't opt
 /// into either ICC feature.
 #[cfg(not(any(feature = "icc-qcms", feature = "icc-lcms2")))]
@@ -679,10 +474,6 @@ pub use noop_impl::{
 //   neither                            → NoOpBackend
 
 /// Active ICC backend (compile-time selected — see module docs).
-#[cfg(feature = "icc-lcms2")]
-pub type ActiveIccBackend = Lcms2Backend;
-
-/// Active ICC backend (compile-time selected — see module docs).
 #[cfg(all(feature = "icc-qcms", not(feature = "icc-lcms2")))]
 pub type ActiveIccBackend = QcmsBackend;
 
@@ -693,10 +484,6 @@ pub type ActiveIccBackend = NoOpBackend;
 /// Backend-name diagnostic for `Debug` output and the
 /// `BACKEND_NAME` reporting hook the round-7 probes consume.
 pub const fn active_backend_name() -> &'static str {
-    #[cfg(feature = "icc-lcms2")]
-    {
-        "lcms2"
-    }
     #[cfg(all(feature = "icc-qcms", not(feature = "icc-lcms2")))]
     {
         "qcms"

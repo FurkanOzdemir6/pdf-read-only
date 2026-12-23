@@ -5,4 +5,4 @@
 
 pub mod extraction_profiles;
 
-pub use extraction_profiles::{DocumentType, ExtractionProfile};
+pub use extraction_profiles::{ ExtractionProfile};

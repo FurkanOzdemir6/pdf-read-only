@@ -43,6 +43,7 @@ pub enum TextDensity {
 }
 
 impl TextDensity {
+
     /// Get density multiplier for adaptive scoring.
     ///
     /// Returns a factor (0.5-1.5) to multiply base scores:

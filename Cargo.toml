@@ -2,15 +2,10 @@
 
 # parts of the original that this copy does not have, still named in its files
 [workspace.lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("icc-lcms2", "cjk-render-fallback", "test-support"))'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values(any()))'] }
 
 [workspace.lints.clippy]
-# `iter_over_hash_type` and the cast lints (`cast_possible_truncation`,
-# `cast_sign_loss`, `cast_possible_wrap`) are not set here yet: CI's
-# `-D warnings` makes any `warn` fatal, and there were 64 hash-iteration sites
-# at v0.3.78. The "Advisory lints" step of the clippy CI job counts them on
-# every run; they enter this table at `warn` once the count is one change's
-# worth of fixes.
+iter_over_hash_type = "warn"
 type_complexity = "allow"
 too_many_arguments = "allow"
 needless_range_loop = "allow"
@@ -28,22 +23,15 @@ manual_checked_ops = "allow"
 
 [package]
 name = "pdf-read-only"
-version = "0.3.78"
-# MSRV — driven up from 1.82 for v0.3.38. Transitive deps pulled in
-# this release push the floor to 1.88:
-#   - hybrid-array 0.4.10 (via RustCrypto) → edition 2024 → 1.85
-#   - image 0.25.10 → 1.87
-#   - nalgebra 0.34.2 → 1.87
-#   - libloading 0.9.0, ort 2.0.0-rc.13, ort-sys 2.0.0-rc.13 → 1.88
-# 1.88 was released 2025-06-26, so this is still a reasonable floor.
-rust-version = "1.88"
+version = "0.3.79"
+rust-version = "1.92"
 # Anchor patterns with a leading slash — Cargo uses gitignore-style globs, so
 # a bare "README.md" matches every README.md recursively (was pulling in 20+
 # subdir READMEs plus js/node_modules/*/README.md into the sdist). Leading /
 # anchors to the package root.
 include = [
     "/src/**/*",
-    "/benches/**/*",
+    "/build.rs",
     "/Cargo.toml",
     "/LICENSE-MIT",
     "/LICENSE-APACHE",
@@ -72,50 +60,60 @@ workspace = true
 [dependencies]
 thiserror = "2.0"
 log = "0.4"
+libc = "0.2" # malloc/free for FFI byte buffers (free_bytes needs length-free dealloc)
 nom = "8.0"
 regex = "1.13"
 bytes = "1.12"
-memchr = "2"      # SIMD-accelerated byte/substring search for content stream scanning
+memchr = "2" # SIMD-accelerated byte/substring search for content stream scanning
 byteorder = "1.5" # For binary parsing (TrueType cmap tables)
-smallvec = "1.16" # Stack-allocated small vectors for content stream operands (#165)
+bitflags = "2" # For form field flags
+smallvec = "1.16" # Stack-allocated small vectors for content stream operands
 flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
-weezl = "0.2"                                                                  # LZW compression
-brotli = "9"                                                                   # Brotli compression (PDF 2.0, ISO 32000-2:2020)
+brotli = "9" # Brotli compression (PDF 2.0, ISO 32000-2:2020)
 ttf-parser = "0.25" # TrueType/OpenType parsing: embedded-font cmap, glyph outlines, metrics, name records.
 phf = { version = "0.14", features = ["macros"] } # Perfect hash maps for Adobe Glyph List
-encoding_rs = "0.8"                               # Shift-JIS, EUC-JP, and other CJK encodings for predefined CMaps
-unicode-bidi = { version = "0.3", default-features = false }
-unicode-normalization = "0.1"                                # NFC composition of overlapping combining marks emitted as separate glyph runs (e.g. "´" + "E" → "É")
-aes = "0.9"                                  # AES encryption for PDF 1.6+
-cbc = "0.2"                                  # CBC mode for AES
+encoding_rs = "0.8" # Shift-JIS, EUC-JP, and other CJK encodings for predefined CMaps
+unicode-bidi = { version = "0.3", default-features = false, features = ["hardcoded-data", "std"] }
+unicode-segmentation = "1" # Word segmentation (UAX #29): a word count that holds in every script
+unicode-script = "0.5" # Script property (UAX #24): a word wrapped at a line end is one script on both sides
+unicode-normalization = "0.1" # NFC composition of overlapping combining marks emitted as separate glyph runs (e.g. "´" + "E" → "É")
+unicode-linebreak = "0.1" # UAX #14 line-break opportunities for the inline formatter (LAYOUT-3)
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tiff"] }
+jpeg-decoder = "0.3" # Direct decoder access for CMYK JPEGs (Adobe inversion handling)
+aes = "0.9" # AES encryption for PDF 1.6+
+cbc = "0.2" # CBC mode for AES
 md-5 = { version = "0.11", optional = true } # MD5 for legacy R≤4 key derivation
-sha2 = "0.11"                                # SHA-256 for newer encryption
-stringprep = "0.1"                           # SASLprep for Unicode PDF passwords (R>=5)
+sha2 = "0.11" # SHA-256 for newer encryption
+getrandom = "0.4"
 serde = { version = "1.0", features = ["derive"] }
-# only for the feature rendering, versions as in the original
-image = { version = "0.25", default-features = false, features = ["png", "jpeg"], optional = true }
-jpeg-decoder = { version = "0.3", optional = true } # CMYK JPEG
-fax = { version = "0.3", optional = true }          # CCITT Group 3
-qcms = { version = "0.3", optional = true }         # ICC colors
-libc = { version = "0.2", optional = true }         # free_bytes
+serde_json = "1.0"
+qcms = { version = "0.3", optional = true }
 tiny-skia = { version = "0.12", optional = true }
-fast_image_resize = { version = "6", optional = true }
-hayro-jbig2 = { version = "0.3", optional = true, default-features = false }
-hayro-jpeg2000 = { version = "0.4", optional = true, default-features = false }
+fast_image_resize = { version = "6", optional = true } # SIMD-accelerated image downscaling
+hayro-jbig2 = { version = "=0.4.0", optional = true, default-features = false } # Pure-Rust JBIG2 decoder (Apache-2.0 OR MIT)
+hayro-jpeg2000 = { version = "=0.5.0", optional = true, default-features = false } # Pure-Rust JPEG 2000 decoder, no_std + WASM-safe (Apache-2.0 OR MIT)
 fontdb = { version = "0.24", optional = true }
-harfrust = { version = "0.13", optional = true }
+harfrust = { version = "0.16", optional = true }
 
 [dev-dependencies]
+env_logger = "0.11"
+weezl = "0.2"
+stringprep = "0.1"
+fax = "0.3"
+tempfile = "3.27"
+crc32fast = "1.5"
 hex-literal = "1.1.0"
+jpeg-encoder = "0.7.1"
 
 [features]
 default = ["legacy-crypto"]
-# MD5 for the keys of PDF files with the older encryption (R4 and before)
+# MD5 and RC4, for PDF files with the older encryption (R4 and before)
 legacy-crypto = ["dep:md-5"]
 icc-qcms = ["dep:qcms"]
 jpeg2000 = ["dep:hayro-jpeg2000"]
+system-fonts = ["dep:fontdb", "dep:harfrust"]
 # a page as a picture, for the OCR of scanned pages
-rendering = ["dep:image", "dep:jpeg-decoder", "dep:fax", "icc-qcms", "jpeg2000", "dep:libc", "dep:tiny-skia", "dep:fast_image_resize", "dep:hayro-jbig2", "dep:fontdb", "dep:harfrust"]
+rendering = ["icc-qcms", "dep:tiny-skia", "dep:fast_image_resize", "system-fonts", "dep:hayro-jbig2", "jpeg2000"]
 
 [profile.release]
 opt-level = 3

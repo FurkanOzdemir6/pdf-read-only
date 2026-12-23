@@ -22,7 +22,6 @@ use super::provider::{
 };
 use super::types::{AesKeySize,  HashAlgorithm, Padding, };
 
-
 /// The default Rust-only crypto provider.
 ///
 /// Constructed via [`Self::new`]. Has no fields — providers are
@@ -45,26 +44,28 @@ impl CryptoProvider for RustCryptoProvider {
     }
 
     fn is_legacy_allowed(&self) -> bool {
-        cfg!(feature = "legacy-crypto")
+        cfg!(legacy_crypto)
     }
 
     fn hasher(&self, algo: HashAlgorithm) -> Result<Box<dyn Hasher>> {
         Ok(match algo {
             HashAlgorithm::Md5 => {
-                #[cfg(feature = "legacy-crypto")]
+                #[cfg(legacy_crypto)]
                 {
                     Box::new(Md5Hasher::new())
                 }
-                #[cfg(not(feature = "legacy-crypto"))]
+                #[cfg(not(legacy_crypto))]
                 {
                     return Err(Error::AlgorithmNotPermitted {
                         kind: crate::crypto::error::AlgorithmKind::Hash,
                         name: "MD5",
-                        reason: "legacy-crypto feature disabled at compile time",
+                        reason:
+                            "legacy algorithms not compiled in (`legacy-crypto` off or `fips` on)",
                     });
                 }
             },
             HashAlgorithm::Sha1 => {
+                #[cfg(not(feature = "signatures"))]
                 {
                     return Err(Error::Backend("SHA-1 requires the 'signatures' cargo feature"));
                 }
@@ -79,6 +80,10 @@ impl CryptoProvider for RustCryptoProvider {
         &RustSymmetric
     }
 
+    fn random_bytes(&self, out: &mut [u8]) -> Result<()> {
+        getrandom::fill(out).map_err(|_| Error::Backend("getrandom failed"))
+    }
+
 }
 
 // ---------------------------------------------------------------------------
@@ -87,16 +92,16 @@ impl CryptoProvider for RustCryptoProvider {
 // crypto module.
 // ---------------------------------------------------------------------------
 
-#[cfg(feature = "legacy-crypto")]
+#[cfg(legacy_crypto)]
 struct Md5Hasher(md5::Md5);
-#[cfg(feature = "legacy-crypto")]
+#[cfg(legacy_crypto)]
 impl Md5Hasher {
     fn new() -> Self {
         use md5::Digest;
         Self(md5::Md5::new())
     }
 }
-#[cfg(feature = "legacy-crypto")]
+#[cfg(legacy_crypto)]
 impl Hasher for Md5Hasher {
     fn update(&mut self, data: &[u8]) {
         use md5::Digest;
@@ -108,11 +113,8 @@ impl Hasher for Md5Hasher {
     }
 }
 
-
-
-
 macro_rules! sha2_hasher {
-    ($name:ident, $inner:ty) => {
+    ($name:ident, $inner:ty, $algo:expr) => {
         struct $name($inner);
         impl $name {
             fn new() -> Self {
@@ -133,9 +135,9 @@ macro_rules! sha2_hasher {
     };
 }
 
-sha2_hasher!(Sha256Hasher, sha2::Sha256);
-sha2_hasher!(Sha384Hasher, sha2::Sha384);
-sha2_hasher!(Sha512Hasher, sha2::Sha512);
+sha2_hasher!(Sha256Hasher, sha2::Sha256, HashAlgorithm::Sha256);
+sha2_hasher!(Sha384Hasher, sha2::Sha384, HashAlgorithm::Sha384);
+sha2_hasher!(Sha512Hasher, sha2::Sha512, HashAlgorithm::Sha512);
 
 // ---------------------------------------------------------------------------
 // Symmetric — AES-128/256-CBC (PKCS#7 + no-padding) and RC4.
@@ -202,17 +204,17 @@ impl SymmetricCipher for RustSymmetric {
         }
     }
 
-    #[cfg_attr(not(feature = "legacy-crypto"), allow(unused_variables))]
+    #[cfg_attr(not(legacy_crypto), allow(unused_variables))]
     fn rc4(&self, key: &[u8], data: &[u8]) -> Result<Vec<u8>> {
-        #[cfg(not(feature = "legacy-crypto"))]
+        #[cfg(not(legacy_crypto))]
         {
             Err(Error::AlgorithmNotPermitted {
                 kind: crate::crypto::error::AlgorithmKind::SymmetricCipher,
                 name: "RC4",
-                reason: "legacy-crypto feature disabled at compile time",
+                reason: "legacy algorithms not compiled in (`legacy-crypto` off or `fips` on)",
             })
         }
-        #[cfg(feature = "legacy-crypto")]
+        #[cfg(legacy_crypto)]
         {
             if key.is_empty() || key.len() > 256 {
                 return Err(Error::InvalidInput("RC4 key must be 1..=256 bytes"));
@@ -317,7 +319,6 @@ where
 // Signing — gated on the `signatures` feature.
 // ---------------------------------------------------------------------------
 
-
 // ---------------------------------------------------------------------------
 // Tests — provider behaviour against fixed vectors.
 // ---------------------------------------------------------------------------
@@ -325,7 +326,6 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hex_literal::hex;
 
     fn provider() -> RustCryptoProvider {
         RustCryptoProvider::new()
@@ -335,15 +335,17 @@ mod tests {
     fn name_and_legacy_policy() {
         let p = provider();
         assert_eq!(p.name(), "rust-crypto");
-        #[cfg(feature = "legacy-crypto")]
+        #[cfg(legacy_crypto)]
         assert!(p.is_legacy_allowed());
-        #[cfg(not(feature = "legacy-crypto"))]
+        #[cfg(not(legacy_crypto))]
         assert!(!p.is_legacy_allowed());
     }
 
     // --- Hash vectors (RFCs / NIST FIPS 180-4) ---
 
-    #[cfg(feature = "legacy-crypto")]
+    use hex_literal::hex;
+
+    #[cfg(legacy_crypto)]
     #[test]
     fn md5_empty() {
         let p = provider();
@@ -352,7 +354,7 @@ mod tests {
         assert_eq!(h.finalize(), hex!("d41d8cd98f00b204e9800998ecf8427e"));
     }
 
-    #[cfg(feature = "legacy-crypto")]
+    #[cfg(legacy_crypto)]
     #[test]
     fn md5_abc() {
         let p = provider();
@@ -402,7 +404,6 @@ mod tests {
             )
         );
     }
-
 
     // --- AES round-trip (NIST CAVP would need fixed inputs — round-trip
     // is sufficient to prove the provider plumbs both directions correctly;
@@ -473,7 +474,7 @@ mod tests {
 
     // --- RC4 round-trip (PDF R≤4 path).
 
-    #[cfg(feature = "legacy-crypto")]
+    #[cfg(legacy_crypto)]
     #[test]
     fn rc4_round_trip() {
         let p = provider();
@@ -486,4 +487,13 @@ mod tests {
 
     // --- Random bytes — non-zero output, non-determinism.
 
+    #[test]
+    fn random_bytes_are_non_constant() {
+        let p = provider();
+        let mut a = [0u8; 32];
+        let mut b = [0u8; 32];
+        p.random_bytes(&mut a).unwrap();
+        p.random_bytes(&mut b).unwrap();
+        assert_ne!(a, b, "random_bytes must not return constant data");
+    }
 }
