@@ -27,7 +27,7 @@ collapsible_match = "allow"
 manual_checked_ops = "allow"
 
 [package]
-name = "pdf_oxide"
+name = "pdf-read-only"
 version = "0.3.78"
 # MSRV — driven up from 1.82 for v0.3.38. Transitive deps pulled in
 # this release push the floor to 1.88:
@@ -55,10 +55,9 @@ include = [
 edition = "2021"
 authors = ["Yury Fedoseev <yfedoseev@gmail.com>"]
 license = "MIT OR Apache-2.0"
-description = "The fastest Rust PDF library — 0.8ms mean, 5× faster than the industry leaders, 100% pass rate on 3,830 real-world PDFs. Text extraction, Markdown/HTML conversion, PDF creation and editing."
-repository = "https://github.com/yfedoseev/pdf_oxide"
-homepage = "https://oxide.fyi"
-documentation = "https://pdf.oxide.fyi/docs/getting-started/rust"
+description = "Reads the text of PDF files. A read-only fork of PDFOxide, not the official project."
+repository = "https://github.com/FurkanOzdemir6/pdf-read-only"
+publish = false
 readme = "README.md"
 keywords = ["pdf", "text-extraction", "pdf-parser", "pdf-to-markdown", "document-parser"]
 categories = ["parsing", "text-processing"]
